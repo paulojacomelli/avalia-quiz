@@ -1,6 +1,6 @@
 {
   "name": "@avalia/services",
-  "version": "1.9.69",
+  "version": "1.9.78",
   "license": "GPL-3.0-only",
   "private": true,
   "main": "src/index.ts",
@@ -9,8 +9,9 @@
     "lint": "eslint \"src/**/*.ts*\""
   },
   "dependencies": {
+    "@avalia/core": "*",
     "@google/genai": "^1.33.0",
-    "@avalia/core": "*"
+    "@supabase/supabase-js": "^2.117.2"
   },
   "devDependencies": {
     "typescript": "~5.8.2"

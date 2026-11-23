@@ -1,12 +1,25 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { User } from 'firebase/auth';
 import {
   loginWithGoogle, logoutGoogle, subscribeAuthState,
   fetchTelemetryLogs, fetchSavedQuizzes, subscribeTelemetryLogs,
   logTelemetryEvent, updateSavedQuizQuestions, deleteSavedQuiz, checkIsUserAdmin,
-  resolveThemeLabel
+  resolveThemeLabel,
+  fetchAiFallbackConfig, saveAiFallbackConfig, fetchDynamicModels, validateApiKey,
+  fetchAllProfiles, updateUserProfilePro, fetchValidatedModelsForProvider,
+  recordModelCompatibilityStatus
 } from '@avalia/services';
-import { TelemetryLogEntry } from '@avalia/core';
+import { TelemetryLogEntry, AiFallbackConfig, UserProfile, AiProvider } from '@avalia/core';
+
+interface DashboardUser {
+  id?: string;
+  uid?: string;
+  email?: string | null;
+  photoURL?: string | null;
+  user_metadata?: {
+    avatar_url?: string;
+    picture?: string;
+  };
+}
 
 interface AdminDashboardProps {
   appName?: string;
@@ -431,18 +444,44 @@ const DonutPieChart: React.FC<{
 const AUTHORIZED_ADMINS: string[] = [];
 
 const AdminDashboardContent: React.FC<AdminDashboardProps> = ({ appName = 'Sistema', onReturnToQuiz, themeLabelMap = {} }) => {
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<DashboardUser | null>(null);
   const [loadingAuth, setLoadingAuth] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const [mainTab, setMainTab] = useState<'overview' | 'ai_metrics' | 'tables'>(() => {
+  const [mainTab, setMainTab] = useState<'overview' | 'ai_metrics' | 'tables' | 'ai_resilience' | 'users'>(() => {
     try {
       const saved = localStorage.getItem('avalia_admin_main_tab');
-      return (saved === 'overview' || saved === 'ai_metrics' || saved === 'tables') ? saved : 'overview';
+      return (saved === 'overview' || saved === 'ai_metrics' || saved === 'tables' || saved === 'ai_resilience' || saved === 'users') ? (saved as any) : 'overview';
     } catch {
       return 'overview';
     }
   });
+
+  // --- RESILIÊNCIA E FALLBACKS DINÂMICOS DE IA ---
+  const [fallbackConfig, setFallbackConfig] = useState<AiFallbackConfig>({
+    enabled: true,
+    max_attempts: 3,
+    timeout_seconds: 30,
+    only_validated: true,
+    preferred_order: {}
+  });
+  const [loadingFallbackConfig, setLoadingFallbackConfig] = useState(false);
+  const [savingFallbackConfig, setSavingFallbackConfig] = useState(false);
+  const [fallbackFeedback, setFallbackFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+  const [resilienceProvider, setResilienceProvider] = useState<AiProvider>('google-ai');
+  const [resilienceApiKey, setResilienceApiKey] = useState<string>('');
+  const [dynamicModelsList, setDynamicModelsList] = useState<any[]>([]);
+  const [validatedModelsList, setValidatedModelsList] = useState<string[]>([]);
+  const [loadingDynamicModels, setLoadingDynamicModels] = useState(false);
+  const [validatingModelName, setValidatingModelName] = useState<string | null>(null);
+  const [modelTestFeedback, setModelTestFeedback] = useState<{ model: string; success: boolean; message: string } | null>(null);
+
+  // --- GERENCIAMENTO DE USUÁRIOS E PERFIS PRO ---
+  const [profilesList, setProfilesList] = useState<UserProfile[]>([]);
+  const [loadingProfiles, setLoadingProfiles] = useState(false);
+  const [updatingProfileId, setUpdatingProfileId] = useState<string | null>(null);
+  const [profileFeedback, setProfileFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   const [activeTab, setActiveTab] = useState<'ai' | 'access' | 'errors' | 'quizzes'>(() => {
     try {
@@ -591,7 +630,7 @@ const AdminDashboardContent: React.FC<AdminDashboardProps> = ({ appName = 'Siste
       if (!isMounted) return;
       setUser(currentUser);
       if (currentUser) {
-        checkIsUserAdmin(currentUser.email, currentUser.uid)
+        checkIsUserAdmin(currentUser.email, currentUser.uid || currentUser.id)
           .then((authorized) => {
             if (isMounted) {
               setIsAuthorized(authorized);
@@ -662,6 +701,151 @@ const AdminDashboardContent: React.FC<AdminDashboardProps> = ({ appName = 'Siste
       await loginWithGoogle();
     } catch (err: any) {
       setAuthError(err?.message || 'Falha ao autenticar com Google.');
+    }
+  };
+
+  // --- CARREGAMENTO E MANIPULAÇÃO DE RESILIÊNCIA E USUÁRIOS PRO ---
+  const loadFallbackData = useCallback(async () => {
+    setLoadingFallbackConfig(true);
+    setFallbackFeedback(null);
+    try {
+      const [cfg, validated] = await Promise.all([
+        fetchAiFallbackConfig(),
+        fetchValidatedModelsForProvider(resilienceProvider)
+      ]);
+      setFallbackConfig(cfg);
+      setValidatedModelsList(validated);
+    } catch (e: any) {
+      console.error("Erro ao carregar dados de resiliência:", e);
+    } finally {
+      setLoadingFallbackConfig(false);
+    }
+  }, [resilienceProvider]);
+
+  const loadProfilesData = useCallback(async () => {
+    setLoadingProfiles(true);
+    setProfileFeedback(null);
+    try {
+      const profiles = await fetchAllProfiles();
+      setProfilesList(profiles);
+    } catch (e: any) {
+      console.error("Erro ao carregar perfis:", e);
+    } finally {
+      setLoadingProfiles(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!user || !isAuthorized) return;
+    if (mainTab === 'ai_resilience') {
+      loadFallbackData();
+    } else if (mainTab === 'users') {
+      loadProfilesData();
+    }
+  }, [mainTab, user, isAuthorized, loadFallbackData, loadProfilesData]);
+
+  const handleFetchDynamicModels = async () => {
+    setLoadingDynamicModels(true);
+    setModelTestFeedback(null);
+    try {
+      const [models, validated] = await Promise.all([
+        fetchDynamicModels(resilienceProvider, resilienceApiKey.trim() || undefined),
+        fetchValidatedModelsForProvider(resilienceProvider)
+      ]);
+      setDynamicModelsList(models);
+      setValidatedModelsList(validated);
+    } catch (err: any) {
+      console.error("Falha ao buscar modelos dinâmicos do provedor:", err);
+      setModelTestFeedback({
+        model: 'endpoint',
+        success: false,
+        message: err.message || 'Falha ao consultar endpoint de modelos do provedor.'
+      });
+    } finally {
+      setLoadingDynamicModels(false);
+    }
+  };
+
+  const handleTestAndValidateModel = async (modelName: string) => {
+    if (!resilienceApiKey.trim()) {
+      setModelTestFeedback({
+        model: modelName,
+        success: false,
+        message: 'Insira uma chave de API para validar este modelo em tempo real.'
+      });
+      return;
+    }
+
+    setValidatingModelName(modelName);
+    setModelTestFeedback(null);
+    try {
+      const res = await validateApiKey(resilienceApiKey.trim(), resilienceProvider, modelName);
+      if (res.isValid) {
+        recordModelCompatibilityStatus(resilienceProvider, modelName, 'compatible');
+        setValidatedModelsList(prev => prev.includes(modelName) ? prev : [...prev, modelName]);
+        setModelTestFeedback({
+          model: modelName,
+          success: true,
+          message: `Modelo ${modelName} validado e homologado com sucesso no Supabase!`
+        });
+      } else {
+        recordModelCompatibilityStatus(resilienceProvider, modelName, 'incompatible');
+        setValidatedModelsList(prev => prev.filter(m => m !== modelName));
+        setModelTestFeedback({
+          model: modelName,
+          success: false,
+          message: res.error || 'Modelo rejeitado ou incompatível com a geração estruturada do Quiz.'
+        });
+      }
+    } catch (err: any) {
+      recordModelCompatibilityStatus(resilienceProvider, modelName, 'incompatible');
+      setValidatedModelsList(prev => prev.filter(m => m !== modelName));
+      setModelTestFeedback({
+        model: modelName,
+        success: false,
+        message: err.message || 'Erro durante a validação técnica do modelo.'
+      });
+    } finally {
+      setValidatingModelName(null);
+    }
+  };
+
+  const handleSaveFallbackConfig = async () => {
+    setSavingFallbackConfig(true);
+    setFallbackFeedback(null);
+    try {
+      await saveAiFallbackConfig(fallbackConfig);
+      setFallbackFeedback({
+        type: 'success',
+        message: 'Políticas de resiliência e fallbacks atualizadas com sucesso no Supabase!'
+      });
+    } catch (e: any) {
+      setFallbackFeedback({
+        type: 'error',
+        message: e.message || 'Falha ao salvar configuração no Supabase.'
+      });
+    } finally {
+      setSavingFallbackConfig(false);
+    }
+  };
+
+  const handleToggleUserPro = async (userId: string, currentPro: boolean) => {
+    setUpdatingProfileId(userId);
+    setProfileFeedback(null);
+    try {
+      await updateUserProfilePro(userId, !currentPro);
+      setProfilesList(prev => prev.map(p => p.id === userId ? { ...p, is_pro: !currentPro } : p));
+      setProfileFeedback({
+        type: 'success',
+        message: `Plano atualizado para ${!currentPro ? 'PRO (Acesso do Sistema)' : 'Free (BYOK)'}!`
+      });
+    } catch (err: any) {
+      setProfileFeedback({
+        type: 'error',
+        message: err.message || 'Erro ao atualizar plano do usuário.'
+      });
+    } finally {
+      setUpdatingProfileId(null);
     }
   };
 
@@ -1749,14 +1933,38 @@ const AdminDashboardContent: React.FC<AdminDashboardProps> = ({ appName = 'Siste
                 </span>
               )}
             </button>
+            <button
+              onClick={() => setMainTab('ai_resilience')}
+              className={`px-4 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${mainTab === 'ai_resilience'
+                ? 'bg-amber-500 text-black shadow-md'
+                : 'text-gray-400 hover:text-white'
+                }`}
+            >
+              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-3.5 h-3.5">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75m-3-7.036A11.959 11.959 0 013.598 6 11.99 11.99 0 003 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285z" />
+              </svg>
+              Modelos & Resiliência
+            </button>
+            <button
+              onClick={() => setMainTab('users')}
+              className={`px-4 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${mainTab === 'users'
+                ? 'bg-amber-500 text-black shadow-md'
+                : 'text-gray-400 hover:text-white'
+                }`}
+            >
+              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-3.5 h-3.5">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M15 19.128a9.38 9.38 0 002.625.372 9.337 9.337 0 004.121-.952 4.125 4.125 0 00-7.533-2.493M15 19.128v-.003c0-1.113-.285-2.16-.786-3.07M15 19.128v.106A12.318 12.318 0 018.624 21c-2.331 0-4.512-.645-6.374-1.766l-.001-.109a6.375 6.375 0 0111.964-3.07M12 6.375a3.375 3.375 0 11-6.75 0 3.375 3.375 0 016.75 0zm8.25 2.25a2.625 2.625 0 11-5.25 0 2.625 2.625 0 015.25 0z" />
+              </svg>
+              Usuários (PRO)
+            </button>
           </div>
         )}
 
         <div className="flex items-center gap-3">
           {user && (
             <div className="flex items-center gap-2 bg-[#1c1d26] px-3 py-1.5 rounded-xl border border-white/10 text-xs">
-              {user.photoURL ? (
-                <img src={user.photoURL} alt="Admin" className="w-6 h-6 rounded-full border border-amber-400/50" />
+              {(user.photoURL || user.user_metadata?.avatar_url || user.user_metadata?.picture) ? (
+                <img src={user.photoURL || user.user_metadata?.avatar_url || user.user_metadata?.picture} alt="Admin" className="w-6 h-6 rounded-full border border-amber-400/50" />
               ) : (
                 <div className="w-6 h-6 rounded-full bg-amber-500 text-black font-bold text-xs flex items-center justify-center">A</div>
               )}
@@ -3046,6 +3254,395 @@ const AdminDashboardContent: React.FC<AdminDashboardProps> = ({ appName = 'Siste
                   );
                 })
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ABA 4: MODELOS & RESILIÊNCIA */}
+      {mainTab === 'ai_resilience' && (
+        <div className="space-y-6">
+          {/* CARD DE POLÍTICAS GERAIS DE RESILIÊNCIA */}
+          <div className="bg-[#14151d] p-6 rounded-3xl border border-white/10 shadow-xl space-y-6">
+            <div className="flex flex-col md:flex-row md:items-center justify-between pb-4 border-b border-white/5 gap-4">
+              <div>
+                <h3 className="text-base font-bold text-white flex items-center gap-2">
+                  <span className="w-2.5 h-2.5 rounded-full bg-amber-400"></span>
+                  Políticas de Resiliência & Fallbacks Dinâmicos
+                </h3>
+                <p className="text-xs text-gray-400 mt-1">
+                  Regras de tolerância a falhas armazenadas centralmente no Supabase (<code className="text-amber-300 font-mono">public.settings</code>).
+                </p>
+              </div>
+
+              <button
+                onClick={handleSaveFallbackConfig}
+                disabled={savingFallbackConfig}
+                className="px-5 py-2.5 bg-amber-500 hover:bg-amber-400 text-black font-bold text-xs rounded-xl shadow-lg transition-all flex items-center gap-2 disabled:opacity-50 self-start md:self-auto cursor-pointer"
+              >
+                {savingFallbackConfig ? (
+                  <>
+                    <div className="w-3.5 h-3.5 border-2 border-black border-t-transparent rounded-full animate-spin"></div>
+                    Salvando...
+                  </>
+                ) : (
+                  <>
+                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-4 h-4">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" />
+                    </svg>
+                    Salvar Regras no Supabase
+                  </>
+                )}
+              </button>
+            </div>
+
+            {fallbackFeedback && (
+              <div className={`p-3 rounded-xl border text-xs font-mono flex items-center justify-between ${
+                fallbackFeedback.type === 'success' ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300' : 'bg-red-500/10 border-red-500/30 text-red-300'
+              }`}>
+                <span>{fallbackFeedback.message}</span>
+                <button onClick={() => setFallbackFeedback(null)} className="text-gray-400 hover:text-white">✕</button>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {/* Toggle Habilitado */}
+              <div className="bg-[#1c1d26] p-4 rounded-2xl border border-white/5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-gray-200">Fallback Automático</span>
+                  <input
+                    type="checkbox"
+                    checked={fallbackConfig.enabled}
+                    onChange={(e) => setFallbackConfig({ ...fallbackConfig, enabled: e.target.checked })}
+                    className="w-4 h-4 accent-amber-500 cursor-pointer"
+                  />
+                </div>
+                <p className="text-[11px] text-gray-400">
+                  {fallbackConfig.enabled ? 'Ativo: alterna modelos em caso de erro 429/500/404.' : 'Desativado: encerra com erro se a primeira requisição falhar.'}
+                </p>
+              </div>
+
+              {/* Toggle Apenas Validados */}
+              <div className="bg-[#1c1d26] p-4 rounded-2xl border border-white/5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-gray-200">Apenas Validados</span>
+                  <input
+                    type="checkbox"
+                    checked={fallbackConfig.only_validated}
+                    onChange={(e) => setFallbackConfig({ ...fallbackConfig, only_validated: e.target.checked })}
+                    className="w-4 h-4 accent-emerald-500 cursor-pointer"
+                  />
+                </div>
+                <p className="text-[11px] text-gray-400">
+                  {fallbackConfig.only_validated ? 'Filtra modelos homologados na tabela model_compatibility.' : 'Aceita qualquer modelo retornado pelo endpoint oficial.'}
+                </p>
+              </div>
+
+              {/* Máximo de Tentativas */}
+              <div className="bg-[#1c1d26] p-4 rounded-2xl border border-white/5 space-y-1">
+                <label className="text-xs font-bold text-gray-200 block">Máximo de Tentativas</label>
+                <input
+                  type="number"
+                  min="1"
+                  max="10"
+                  value={fallbackConfig.max_attempts}
+                  onChange={(e) => setFallbackConfig({ ...fallbackConfig, max_attempts: Math.max(1, parseInt(e.target.value) || 1) })}
+                  className="w-full bg-[#12131a] text-amber-300 font-mono font-bold p-2 rounded-xl border border-white/10 text-xs focus:outline-none focus:border-amber-400"
+                />
+                <p className="text-[10px] text-gray-500 font-mono">Qtd de modelos tentados antes de abortar.</p>
+              </div>
+
+              {/* Timeout por Tentativa */}
+              <div className="bg-[#1c1d26] p-4 rounded-2xl border border-white/5 space-y-1">
+                <label className="text-xs font-bold text-gray-200 block">Timeout por Tentativa (s)</label>
+                <input
+                  type="number"
+                  min="5"
+                  max="120"
+                  value={fallbackConfig.timeout_seconds}
+                  onChange={(e) => setFallbackConfig({ ...fallbackConfig, timeout_seconds: Math.max(5, parseInt(e.target.value) || 30) })}
+                  className="w-full bg-[#12131a] text-cyan-300 font-mono font-bold p-2 rounded-xl border border-white/10 text-xs focus:outline-none focus:border-cyan-400"
+                />
+                <p className="text-[10px] text-gray-500 font-mono">Tempo limite em segundos por requisição.</p>
+              </div>
+            </div>
+          </div>
+
+          {/* CONSULTA DINÂMICA DE MODELOS POR ENDPOINT DO PROVEDOR */}
+          <div className="bg-[#14151d] p-6 rounded-3xl border border-white/10 shadow-xl space-y-6">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between pb-4 border-b border-white/5 gap-4">
+              <div>
+                <h3 className="text-base font-bold text-white flex items-center gap-2">
+                  <span className="w-2.5 h-2.5 rounded-full bg-cyan-400"></span>
+                  Modelos Dinâmicos Oficiais & Validação Técnica
+                </h3>
+                <p className="text-xs text-gray-400 mt-1">
+                  Consulta endpoints oficiais em tempo real (<code className="text-cyan-300 font-mono">v1beta/models</code>, <code className="text-cyan-300 font-mono">/v1/models</code>) e cruza com a homologação do Supabase.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                {/* Seletor de Provedor */}
+                <select
+                  value={resilienceProvider}
+                  onChange={(e) => {
+                    setResilienceProvider(e.target.value as AiProvider);
+                    setDynamicModelsList([]);
+                    setModelTestFeedback(null);
+                  }}
+                  className="bg-[#1c1d26] border border-cyan-500/30 text-cyan-300 font-bold text-xs rounded-xl px-3 py-2 focus:outline-none focus:border-cyan-400 cursor-pointer"
+                >
+                  <option value="google-ai">Google AI Studio</option>
+                  <option value="openai">OpenAI</option>
+                  <option value="groq">Groq</option>
+                  <option value="deepseek">DeepSeek</option>
+                  <option value="openrouter">OpenRouter</option>
+                  <option value="claude">Anthropic Claude</option>
+                </select>
+
+                {/* Chave de API opcional para consulta */}
+                <input
+                  type="password"
+                  placeholder="Chave de API do Provedor (para consulta & teste)"
+                  value={resilienceApiKey}
+                  onChange={(e) => setResilienceApiKey(e.target.value)}
+                  className="bg-[#1c1d26] border border-white/10 text-gray-200 placeholder-gray-500 text-xs rounded-xl px-3 py-2 w-64 focus:outline-none focus:border-amber-400 font-mono"
+                />
+
+                {/* Botão de Busca Dinâmica */}
+                <button
+                  onClick={handleFetchDynamicModels}
+                  disabled={loadingDynamicModels}
+                  className="px-4 py-2 bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs rounded-xl transition-all flex items-center gap-2 disabled:opacity-50 cursor-pointer"
+                >
+                  {loadingDynamicModels ? (
+                    <>
+                      <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+                      Consultando Endpoint...
+                    </>
+                  ) : (
+                    <>
+                      <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-4 h-4">
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" />
+                      </svg>
+                      Buscar Modelos no Endpoint
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {modelTestFeedback && (
+              <div className={`p-3 rounded-xl border text-xs font-mono flex items-center justify-between ${
+                modelTestFeedback.success ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300' : 'bg-red-500/10 border-red-500/30 text-red-300'
+              }`}>
+                <span><strong>[{modelTestFeedback.model}]:</strong> {modelTestFeedback.message}</span>
+                <button onClick={() => setModelTestFeedback(null)} className="text-gray-400 hover:text-white">✕</button>
+              </div>
+            )}
+
+            {/* TABELA DE MODELOS RETORNADOS */}
+            <div className="rounded-2xl border border-white/5 overflow-hidden bg-[#101117]">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#1c1d26] text-gray-400 font-mono text-[10px] uppercase border-b border-white/5">
+                  <tr>
+                    <th className="py-3 px-4 w-48">Identificador do Modelo</th>
+                    <th className="py-3 px-4 w-36">Homologação Supabase</th>
+                    <th className="py-3 px-4">Descrição / Capacidades</th>
+                    <th className="py-3 px-4 w-44 text-right">Ação de Validação</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/5">
+                  {loadingDynamicModels ? (
+                    <tr>
+                      <td colSpan={4} className="py-12 text-center text-gray-400">
+                        <div className="inline-block w-5 h-5 border-2 border-cyan-400 border-t-transparent rounded-full animate-spin mb-2"></div>
+                        <p className="font-mono text-xs">Consultando endpoint oficial de {resilienceProvider}...</p>
+                      </td>
+                    </tr>
+                  ) : dynamicModelsList.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="py-12 text-center text-gray-500 italic">
+                        Nenhum modelo carregado para o provedor selecionado. Clique em "Buscar Modelos no Endpoint" para consultar em tempo real.
+                      </td>
+                    </tr>
+                  ) : (
+                    dynamicModelsList.map((m) => {
+                      const rawId = String(m.id || m.value || m.name || '').replace(/^models\//, '');
+                      const isValidated = validatedModelsList.includes(rawId);
+                      const isValidatingThis = validatingModelName === rawId;
+
+                      return (
+                        <tr key={rawId} className="hover:bg-white/[0.02] transition-colors">
+                          <td className="py-3.5 px-4 font-mono font-bold text-gray-200">
+                            {rawId}
+                          </td>
+                          <td className="py-3.5 px-4">
+                            {isValidated ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 text-[10px] font-bold">
+                                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-3 h-3">
+                                  <path fillRule="evenodd" d="M16.704 4.153a.75.75 0 01.143 1.052l-8 10.5a.75.75 0 01-1.127.075l-4.5-4.5a.75.75 0 011.06-1.06l3.894 3.893 7.48-9.817a.75.75 0 011.05-.143z" clipRule="evenodd" />
+                                </svg>
+                                Validado / Homologado
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-gray-500/10 text-gray-400 border border-gray-500/20 text-[10px] font-bold">
+                                Não Homologado
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-4 text-gray-400 text-[11px]">
+                            {m.label || m.description || m.status || 'Disponível no endpoint oficial do provedor'}
+                          </td>
+                          <td className="py-3.5 px-4 text-right">
+                            <button
+                              onClick={() => handleTestAndValidateModel(rawId)}
+                              disabled={isValidatingThis}
+                              className={`px-3 py-1.5 rounded-xl font-bold text-[11px] transition-all cursor-pointer ${
+                                isValidated
+                                  ? 'bg-white/5 hover:bg-white/10 text-gray-300 border border-white/10'
+                                  : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-md'
+                              }`}
+                            >
+                              {isValidatingThis ? 'Testando...' : isValidated ? 'Revalidar' : 'Testar & Validar'}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ABA 5: GESTÃO DE USUÁRIOS E CONTAS PRO */}
+      {mainTab === 'users' && (
+        <div className="space-y-6">
+          <div className="bg-[#14151d] p-6 rounded-3xl border border-white/10 shadow-xl space-y-6">
+            <div className="flex flex-col md:flex-row md:items-center justify-between pb-4 border-b border-white/5 gap-4">
+              <div>
+                <h3 className="text-base font-bold text-white flex items-center gap-2">
+                  <span className="w-2.5 h-2.5 rounded-full bg-amber-400"></span>
+                  Gestão de Usuários e Planos PRO
+                </h3>
+                <p className="text-xs text-gray-400 mt-1">
+                  Usuários autenticados no Supabase. Contas <strong className="text-amber-300">PRO</strong> utilizam as chaves gerenciadas da aplicação com resiliência automática; contas <strong className="text-gray-300">Free</strong> utilizam sua própria chave (BYOK).
+                </p>
+              </div>
+
+              <button
+                onClick={loadProfilesData}
+                disabled={loadingProfiles}
+                className="px-4 py-2 bg-white/5 hover:bg-white/10 border border-white/10 text-gray-200 font-bold text-xs rounded-xl transition-all flex items-center gap-2 self-start md:self-auto cursor-pointer"
+              >
+                {loadingProfiles ? (
+                  <>
+                    <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+                    Atualizando...
+                  </>
+                ) : (
+                  <>
+                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-4 h-4">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" />
+                    </svg>
+                    Atualizar Lista
+                  </>
+                )}
+              </button>
+            </div>
+
+            {profileFeedback && (
+              <div className={`p-3 rounded-xl border text-xs font-mono flex items-center justify-between ${
+                profileFeedback.type === 'success' ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300' : 'bg-red-500/10 border-red-500/30 text-red-300'
+              }`}>
+                <span>{profileFeedback.message}</span>
+                <button onClick={() => setProfileFeedback(null)} className="text-gray-400 hover:text-white">✕</button>
+              </div>
+            )}
+
+            <div className="rounded-2xl border border-white/5 overflow-hidden bg-[#101117]">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#1c1d26] text-gray-400 font-mono text-[10px] uppercase border-b border-white/5">
+                  <tr>
+                    <th className="py-3 px-4">Usuário</th>
+                    <th className="py-3 px-4 w-44">Plano Atual</th>
+                    <th className="py-3 px-4 w-40">Data de Cadastro</th>
+                    <th className="py-3 px-4 w-44 text-right">Ação / Alterar Plano</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/5">
+                  {loadingProfiles ? (
+                    <tr>
+                      <td colSpan={4} className="py-12 text-center text-gray-400">
+                        <div className="inline-block w-5 h-5 border-2 border-amber-400 border-t-transparent rounded-full animate-spin mb-2"></div>
+                        <p className="font-mono text-xs">Carregando usuários cadastrados...</p>
+                      </td>
+                    </tr>
+                  ) : profilesList.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="py-12 text-center text-gray-500 italic">
+                        Nenhum perfil encontrado no banco de dados.
+                      </td>
+                    </tr>
+                  ) : (
+                    profilesList.map((p) => {
+                      const isUpdating = updatingProfileId === p.id;
+                      const isUserPro = Boolean(p.is_pro);
+
+                      return (
+                        <tr key={p.id} className="hover:bg-white/[0.02] transition-colors">
+                          <td className="py-3.5 px-4">
+                            <div className="flex items-center gap-3">
+                              {p.avatar_url ? (
+                                <img src={p.avatar_url} alt="" className="w-8 h-8 rounded-full border border-white/10" />
+                              ) : (
+                                <div className="w-8 h-8 rounded-full bg-amber-500/20 text-amber-300 font-bold flex items-center justify-center border border-amber-500/30">
+                                  {(p.email || 'U')[0].toUpperCase()}
+                                </div>
+                              )}
+                              <div>
+                                <p className="text-gray-100 font-bold">{p.display_name || p.email?.split('@')[0] || 'Usuário'}</p>
+                                <p className="text-gray-400 font-mono text-[11px]">{p.email || p.id}</p>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-4">
+                            {isUserPro ? (
+                              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/10 text-amber-300 border border-amber-500/30 font-bold text-[10px]">
+                                <span className="w-1.5 h-1.5 rounded-full bg-amber-400"></span>
+                                PRO (Chave do Sistema)
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-gray-500/10 text-gray-400 border border-gray-500/20 font-bold text-[10px]">
+                                Free (BYOK)
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-4 font-mono text-gray-400 text-[11px]">
+                            {p.created_at ? new Date(p.created_at).toLocaleDateString('pt-BR') : '-'}
+                          </td>
+                          <td className="py-3.5 px-4 text-right">
+                            <button
+                              onClick={() => handleToggleUserPro(p.id, isUserPro)}
+                              disabled={isUpdating}
+                              className={`px-3 py-1.5 rounded-xl font-bold text-[11px] transition-all cursor-pointer ${
+                                isUserPro
+                                  ? 'bg-red-950/40 hover:bg-red-900/60 text-red-300 border border-red-800/40'
+                                  : 'bg-amber-500 hover:bg-amber-400 text-black shadow-md'
+                              }`}
+                            >
+                              {isUpdating ? 'Salvando...' : isUserPro ? 'Rebaixar para Free' : 'Promover a PRO'}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
             </div>
           </div>
         </div>

@@ -296,18 +296,26 @@ export const generateQuizProxy = onRequest(
       let aiRawResponseText = "";
 
       if (targetProvider === "google-ai" || targetProvider === "vertex") {
-        const cleanModel = model.replace(/^models\//, '');
+        const cleanModel = model
+          .replace(/^(google-ai|vertex|openrouter|claude|openai)\//i, '')
+          .replace(/^models\//i, '');
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent?key=${apiKey}`;
+        
+        const generationConfig: any = { 
+          responseMimeType: "application/json",
+          temperature,
+          topP: 0.95
+        };
+        if (cleanModel.includes('3.7') || cleanModel.includes('2.5')) {
+          generationConfig.thinkingConfig = { thinkingBudget: 0 };
+        }
+
         const aiResp = await fetch(url, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             contents: [{ role: "user", parts: [{ text: prompt }] }],
-            generationConfig: { 
-              responseMimeType: "application/json",
-              temperature,
-              topP: 0.95
-            }
+            generationConfig
           })
         });
 

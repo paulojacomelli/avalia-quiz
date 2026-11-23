@@ -182,3 +182,20 @@ export interface AppConfig {
   }[];
 }
 
+export interface UserProfile {
+  id: string;
+  email?: string | null;
+  displayName?: string | null;
+  avatarUrl?: string | null;
+  isPro: boolean;
+}
+
+export interface AiFallbackConfig {
+  enabled: boolean;
+  max_attempts: number;
+  timeout_seconds: number;
+  only_validated: boolean;
+  preferred_order?: Record<string, string[]>;
+  chains?: Record<string, string[]>;
+}
+

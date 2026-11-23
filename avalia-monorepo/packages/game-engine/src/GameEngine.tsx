@@ -5,7 +5,7 @@ import {
   TUTORIAL_CONFIG, TUTORIAL_DATA, GLOSAS_VALIDADAS, AiProvider
 } from '@avalia/core';
 import {
-  playSound, speakText, stopSpeech, db, resolveAiModelLabel, validateApiKey, logTelemetryEvent, getClientId,
+  playSound, speakText, stopSpeech, resolveAiModelLabel, validateApiKey, logTelemetryEvent, getClientId,
   checkAccessCodeLock, registerFailedCodeAttempt, resetFailedCodeAttempts
 } from '@avalia/services';
 import {
@@ -19,7 +19,6 @@ import {
   VLibras, VLibrasTest, AdminDashboard,
   AppLogo, renderFormattedAppTitle, FormattedTitle, useCanaryLogo
 } from '@avalia/design-system';
-import { doc, getDoc } from 'firebase/firestore';
 
 // Hooks Customizados
 import { useGameSettings } from './hooks/useGameSettings';
@@ -41,22 +40,36 @@ const TOUR_STEPS: TourStep[] = [
 
 export default function GameEngine({ appConfig, isCanary: isCanaryProp, onGameStateChange }: GameEngineProps) {
 
-  const isRestrictPath = typeof window !== 'undefined' && (
-    window.location.pathname.includes('/restrict') ||
-    window.location.hash.includes('/restrict') ||
-    window.location.search.includes('route=restrict')
-  );
+  const checkIsAdminPath = () => {
+    if (typeof window === 'undefined') return false;
+    const p = window.location.pathname.toLowerCase();
+    const h = window.location.hash.toLowerCase();
+    const s = window.location.search.toLowerCase();
+    return (
+      p.includes('/admin') ||
+      p.includes('/restrict') ||
+      h.includes('admin') ||
+      h.includes('restrict') ||
+      s.includes('admin') ||
+      s.includes('restrict')
+    );
+  };
 
-  const [showAdmin, setShowAdmin] = useState(isRestrictPath);
+  const [showAdmin, setShowAdmin] = useState(checkIsAdminPath);
 
   useEffect(() => {
-    const handlePopState = () => {
-      if (window.location.pathname.includes('/restrict') || window.location.hash.includes('/restrict')) {
+    const handleUrlChange = () => {
+      if (checkIsAdminPath()) {
         setShowAdmin(true);
       }
     };
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
+
+    window.addEventListener('popstate', handleUrlChange);
+    window.addEventListener('hashchange', handleUrlChange);
+    return () => {
+      window.removeEventListener('popstate', handleUrlChange);
+      window.removeEventListener('hashchange', handleUrlChange);
+    };
   }, []);
 
   // --- App Identity ---
@@ -102,7 +115,11 @@ export default function GameEngine({ appConfig, isCanary: isCanaryProp, onGameSt
     return t.color;
   };
 
-  const { isAuthenticated, apiKey, clientId, provider, model, login, logout } = useAuth();
+  const {
+    isAuthenticated, apiKey, clientId, provider, model,
+    user, userProfile, isPro,
+    login, loginWithGoogle, loginWithEmail, signUpWithEmail, loginAsGuest, logout
+  } = useAuth();
   const { isCanary: isCanaryHook } = useCanaryLogo();
   const isCanary = isCanaryProp ?? isCanaryHook ?? true;
 
@@ -252,35 +269,17 @@ export default function GameEngine({ appConfig, isCanary: isCanaryProp, onGameSt
           isLoading={game.loading}
           loadingMessage={game.loadingMessage}
           apiError={game.errorDetail}
-          onClearError={() => game.setErrorDetail(null)}
-          onLoginWithCode={async (code, selectedProvider, selectedModel) => {
-            const lockCheck = checkAccessCodeLock();
-            if (lockCheck.isBlocked) {
-              throw new Error(`Muitas tentativas incorretas. Aguarde ${lockCheck.remainingSeconds} segundo(s) antes de tentar novamente.`);
-            }
-
-            try {
-              // Validacao de PIN e geracao mediada 100% via servidor/Cloud Function (Cenario A Seguro)
-              resetFailedCodeAttempts();
-
-              // Validação estrita: modelo e provedor devem ser explícitos
-              if (!selectedModel || !selectedModel.trim()) {
-                throw new Error("Selecione um modelo de IA antes de entrar.");
-              }
-              const resolvedProvider = selectedProvider;
-              if (!resolvedProvider || !resolvedProvider.trim()) {
-                throw new Error("Selecione um provedor de IA antes de entrar.");
-              }
-
-              login(code.trim(), resolvedProvider, selectedModel.trim());
-            } catch (err: any) {
-              if (err.message && (err.message.includes('offline') || err.code === 'unavailable')) {
-                throw new Error("Não foi possível conectar ao servidor (cliente offline ou sem credenciais de Firebase configuradas). Utilize a aba 'Chave API' para entrar diretamente com sua chave.");
-              }
-              throw err;
-            }
-          }}
+          user={user}
+          userProfile={userProfile}
+          isPro={isPro}
+          onLoginWithGoogle={loginWithGoogle}
+          onLoginWithEmail={loginWithEmail}
+          onSignUpWithEmail={signUpWithEmail}
+          onLoginAsGuest={loginAsGuest}
+          onLogout={logout}
           onLoginWithApiKey={async (key, prov, mod) => login(key, prov, mod)}
+          onLoginWithProAccount={async (prov, mod) => login('pro_managed_session', prov, mod)}
+          onOpenAdmin={() => setShowAdmin(true)}
         />
         <CookieBanner onOpenPrivacy={() => setIsPrivacyPolicyOpen(true)} />
         <PrivacyPolicyModal isOpen={isPrivacyPolicyOpen} onClose={() => setIsPrivacyPolicyOpen(false)} appName={appName} />

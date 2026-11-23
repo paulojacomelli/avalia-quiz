@@ -3,8 +3,7 @@ import { QuizConfig, TopicMode, GeneratedQuiz, QuizQuestion, HintType, QuizForma
 import { getQuestionReadAloudText } from "./tts";
 import { PROMPTS } from "@avalia/core";
 import { buildQuizPrompt, parseQuizResponse } from "@avalia/ai-prompts";
-import { doc, getDoc, setDoc, collection, getDocs, query, where } from 'firebase/firestore';
-import { db, logTelemetryEvent, getClientId } from "./firebase";
+import { supabase, logTelemetryEvent, getClientId, generateQuizWithSupabase, fetchAiFallbackConfig } from "./supabase";
 
 export const COMPATIBILITY_CONTRACT_VERSION = 'v1';
 
@@ -51,22 +50,55 @@ export const recordModelCompatibilityStatus = (provider: string, model: string, 
     localStorage.setItem(storageKey, status);
   }
 
-  // Persiste no Firestore para refletir entre todos os modos e dispositivos
+  // Persiste no Supabase para refletir entre todos os modos e dispositivos
   const docId = `${cleanProvider}_${cleanModel}_v1`;
   try {
-    setDoc(doc(db, "modelCompatibility", docId), {
+    supabase.from('model_compatibility').upsert({
+      id: docId,
       provider: cleanProvider,
       model: cleanModel,
-      contractVersion: COMPATIBILITY_CONTRACT_VERSION,
+      contract_version: COMPATIBILITY_CONTRACT_VERSION,
       status,
-      reasonCode: null,
-      updatedAt: new Date().toISOString()
-    }, { merge: true }).catch(() => {});
+      reason_code: null,
+      updated_at: new Date().toISOString()
+    }).then(() => {}).catch(() => {});
   } catch { }
 };
 
 /**
- * Formata mensagens de erro HTTP cruas da API em texto amigável em Português.
+ * Remove prefixos de provedores ou caminhos legados ('google-ai/', 'models/', etc.)
+ * para que o SDK oficial do Google (@google/genai) receba estritamente o identificador nativo do modelo.
+ */
+export const sanitizeGoogleModelName = (modelName: string): string => {
+  if (!modelName) return '';
+  return modelName
+    .trim()
+    .replace(/^(google-ai|vertex|openrouter|claude|openai)\//i, '')
+    .replace(/^models\//i, '');
+};
+
+/**
+ * Extrai o status HTTP real ou código de erro a partir de um objeto de erro do provedor de IA.
+ * Não utiliza fallbacks arbitrários (como 429) para evitar falsos alarmes de limite de requisições.
+ */
+export const extractErrorStatusCode = (error: any): string | number => {
+  if (!error) return 'ERROR';
+  if (typeof error.status === 'number' || (typeof error.status === 'string' && /^\d{3}$/.test(error.status))) {
+    return error.status;
+  }
+  if (typeof error.code === 'number' || (typeof error.code === 'string' && /^\d{3}$/.test(error.code))) {
+    return error.code;
+  }
+  const str = String(error.message || error);
+  const match = str.match(/\b(400|401|402|403|404|429|500|502|503|504)\b/);
+  if (match) return match[1];
+  if (str.toLowerCase().includes('resource_exhausted') || str.toLowerCase().includes('quota exceeded')) return '429';
+  if (str.toLowerCase().includes('permission_denied') || str.toLowerCase().includes('unauthorized') || str.toLowerCase().includes('api_key_invalid')) return '401';
+  return 'ERROR';
+};
+
+/**
+ * Formata mensagens de erro HTTP cruas da API em texto amigável em Português sem mascarar o motivo técnico real.
  */
 const parseApiErrorMessage = (errorText: string, status: number | string): string => {
   let cleanMsg = errorText;
@@ -89,26 +121,26 @@ const parseApiErrorMessage = (errorText: string, status: number | string): strin
     const modelName = modelMatch ? (modelMatch[1] || modelMatch[2]) : '';
     return modelName 
       ? `O modelo de IA "${modelName}" não está disponível ou foi descontinuado pelo provedor. Selecione outro modelo nas configurações.`
-      : 'O modelo de IA selecionado não está disponível ou foi descontinuado. Por favor, escolha outro modelo nas configurações.';
+      : `Modelo de IA não encontrado no provedor (404): ${cleanMsg}`;
   }
 
-  if (lowerMsg.includes('quota exceeded') || lowerMsg.includes('resource_exhausted') || lowerMsg.includes('rate_limit') || lowerMsg.includes('free_tier_requests')) {
-    return 'Cota ou limite de requisições excedido no provedor. Por favor, aguarde alguns segundos ou selecione outro modelo/provedor.';
+  const isExplicit429 = status === 429 || status === '429';
+  const hasQuotaKeyword = lowerMsg.includes('quota exceeded') || lowerMsg.includes('resource_exhausted') || lowerMsg.includes('rate_limit') || lowerMsg.includes('free_tier_requests');
+
+  if (isExplicit429 || hasQuotaKeyword) {
+    return `Limite de requisições ou cota atingida no provedor (429): ${cleanMsg}`;
   }
   if (lowerMsg.includes('no :free endpoints') || lowerMsg.includes('no free endpoints') || lowerMsg.includes('no endpoints available')) {
     return 'Servidores gratuitos do OpenRouter temporariamente sem capacidade. Tente novamente em alguns segundos ou escolha outro provedor.';
   }
   if (status === 402 || status === '402' || lowerMsg.includes('insufficient balance') || lowerMsg.includes('insufficient_balance') || lowerMsg.includes('credit balance is too low') || lowerMsg.includes('purchase credits')) {
-    return 'Saldo insuficiente na conta da API. Acesse o painel do seu provedor para adicionar créditos.';
-  }
-  if (status === 429 || status === '429') {
-    return 'Limite de requisições excedido no provedor de IA. Aguarde alguns instantes.';
+    return `Saldo insuficiente na conta da API (402): ${cleanMsg}`;
   }
   if (status === 403 || status === 401 || status === '403' || status === '401' || lowerMsg.includes('invalid api key') || lowerMsg.includes('api key not valid')) {
-    return 'Chave de API inválida ou sem permissão de acesso. Verifique sua chave nas configurações.';
+    return `Chave de API inválida ou sem permissão (${status}): ${cleanMsg}`;
   }
-  if (typeof status === 'number' && status >= 500) {
-    return 'Servidor do provedor de IA temporariamente indisponível. Tente novamente em alguns instantes.';
+  if ((typeof status === 'number' && status >= 500) || Number(status) >= 500) {
+    return `Falha temporária no servidor de IA (HTTP ${status}): ${cleanMsg}`;
   }
 
   // Remove formatação JSON / HTTP bruta da mensagem se restou
@@ -118,7 +150,7 @@ const parseApiErrorMessage = (errorText: string, status: number | string): strin
     .replace(/\{"error":\s*\{.*\}\}/g, '')
     .trim();
 
-  return sanitized.length > 5 ? sanitized : 'Ocorreu um erro de comunicação com o provedor de IA. Tente novamente.';
+  return sanitized.length > 5 ? sanitized : `Erro na comunicação com IA (${status}): ${errorText}`;
 };
 
 /**
@@ -250,36 +282,33 @@ export const fetchDynamicModels = async (
         const compatMap = new Map<string, { status: string; reasonCode?: string }>();
         let textExcludedPatterns: string[] = [];
         try {
-          const configSnap = await getDoc(doc(db, "auth", "config"));
-          if (configSnap.exists()) {
-            const data = configSnap.data();
+          const { data: configRow } = await supabase.from('settings').select('config').eq('id', 'auth_config').maybeSingle();
+          if (configRow?.config) {
+            const cfg = configRow.config;
             defaultModel = target === 'tts' 
-              ? (data.admin_tts_model || data.admin_model_google_ai || '')
-              : (data.admin_model_google_ai || '');
+              ? (cfg.admin_tts_model || cfg.admin_model_google_ai || '')
+              : (cfg.admin_model_google_ai || '');
           }
 
-          const compatSnap = await getDocs(query(collection(db, "modelCompatibility"), where("contractVersion", "==", "v1")));
-          compatSnap.forEach(docSnap => {
-            const d = docSnap.data();
-            if (d.model && d.status) {
-              const targetModel = String(d.model).replace(/^models\//, '');
-              compatMap.set(targetModel, { status: d.status, reasonCode: d.reasonCode });
-            }
-          });
+          const { data: compatRows } = await supabase.from('model_compatibility').select('model, status, reason_code').eq('contract_version', 'v1');
+          if (compatRows && Array.isArray(compatRows)) {
+            compatRows.forEach((d: any) => {
+              if (d.model && d.status) {
+                const targetModel = String(d.model).replace(/^models\//, '');
+                compatMap.set(targetModel, { status: d.status, reasonCode: d.reason_code });
+              }
+            });
+          }
 
-          const exclusionsSnap = await getDoc(doc(db, "settings", "model_exclusions"));
-          if (exclusionsSnap.exists()) {
-            const exclusionsData = exclusionsSnap.data();
+          const { data: exclusionsRow } = await supabase.from('settings').select('config').eq('id', 'model_exclusions').maybeSingle();
+          if (exclusionsRow?.config) {
+            const exclusionsData = exclusionsRow.config;
             if (Array.isArray(exclusionsData.text_excluded_patterns)) {
               textExcludedPatterns = exclusionsData.text_excluded_patterns.map((p: any) => String(p).toLowerCase());
-            } else {
-              console.error("[fetchDynamicModels] settings/model_exclusions existe mas text_excluded_patterns não é um array.");
             }
-          } else {
-            console.error("[fetchDynamicModels] Documento settings/model_exclusions não encontrado no Firestore. Nenhum padrão de exclusão aplicado.");
           }
         } catch (err) {
-          console.error("[fetchDynamicModels] Erro ao buscar configurações do Firestore:", err);
+          console.error("[fetchDynamicModels] Erro ao buscar configurações do Supabase:", err);
         }
 
         const TTS_PATTERNS = ['tts', 'audio', 'speech'];
@@ -353,21 +382,22 @@ export const fetchDynamicModels = async (
         let defaultModel = '';
         const compatMap = new Map<string, { status: string; reasonCode?: string }>();
         try {
-          const configSnap = await getDoc(doc(db, "auth", "config"));
-          if (configSnap.exists()) {
-            const confData = configSnap.data();
+          const { data: configRow } = await supabase.from('settings').select('config').eq('id', 'auth_config').maybeSingle();
+          if (configRow?.config) {
+            const confData = configRow.config;
             const slug = provider === 'openai' ? 'openai' : provider;
             defaultModel = confData[`admin_model_${slug}`] || '';
           }
 
-          const compatSnap = await getDocs(query(collection(db, "modelCompatibility"), where("contractVersion", "==", "v1")));
-          compatSnap.forEach(docSnap => {
-            const d = docSnap.data();
-            if (d.model && d.status) {
-              const targetModel = String(d.model).replace(/^models\//, '');
-              compatMap.set(targetModel, { status: d.status, reasonCode: d.reasonCode });
-            }
-          });
+          const { data: compatRows } = await supabase.from('model_compatibility').select('model, status, reason_code').eq('contract_version', 'v1');
+          if (compatRows && Array.isArray(compatRows)) {
+            compatRows.forEach((d: any) => {
+              if (d.model && d.status) {
+                const targetModel = String(d.model).replace(/^models\//, '');
+                compatMap.set(targetModel, { status: d.status, reasonCode: d.reason_code });
+              }
+            });
+          }
         } catch { }
 
         const models = data.data
@@ -590,31 +620,32 @@ const validateApiKeyCore = async (apiKey: string, provider: AiProvider, model: s
   if (provider === 'google-ai' || provider === 'vertex') {
     try {
       const genAI = getSDKInstance(apiKey);
+      const cleanModel = sanitizeGoogleModelName(model);
       const result = await genAI.models.generateContent({
-        model: model,
+        model: cleanModel,
         contents: [{ role: "user", parts: [{ text: "Reply 'OK'." }] }]
       });
       
       if (result.text) {
-        const cleanModel = model.replace(/^models\//, '');
         const docId = `${provider}_${cleanModel}_v1`;
         try {
-          const { doc, setDoc } = await import('firebase/firestore');
-          await setDoc(doc(db, "modelCompatibility", docId), {
+          supabase.from('model_compatibility').upsert({
+            id: docId,
             provider,
             model: cleanModel,
-            contractVersion: "v1",
+            contract_version: "v1",
             status: "compatible",
-            reasonCode: null,
-            updatedAt: new Date().toISOString()
-          }, { merge: true });
+            reason_code: null,
+            updated_at: new Date().toISOString()
+          }).then(() => {}).catch(() => {});
         } catch { }
       }
 
       return !!result.text;
     } catch (error: any) {
       console.error("Google AI Validation Error:", error);
-      const friendlyMsg = parseApiErrorMessage(error.message || String(error), error.status || 429);
+      const statusCode = extractErrorStatusCode(error);
+      const friendlyMsg = parseApiErrorMessage(error.message || String(error), statusCode);
       throw new Error(friendlyMsg);
     }
   }
@@ -853,44 +884,53 @@ const executeSingleQuizRequest = async (
 
   // Google GenAI SDK (google-ai ou vertex)
   const genAI = getSDKInstance(apiKey);
+  const cleanModel = sanitizeGoogleModelName(model);
   let result: any;
   try {
+    const callConfig: any = {
+      temperature: config.temperature,
+      responseMimeType: "application/json",
+      responseSchema: {
+        type: Type.OBJECT,
+        description: "Representação de um quiz educacional",
+        properties: {
+          titulo: { type: Type.STRING, description: "O título cativante do quiz." },
+          palavrasChave: { type: Type.ARRAY, items: { type: Type.STRING }, description: "Termos principais que definem o foco temático." },
+          perguntas: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                id: { type: Type.STRING },
+                enunciado: { type: Type.STRING },
+                opcoes: { type: Type.ARRAY, items: { type: Type.STRING } },
+                indiceRespostaCorreta: { type: Type.INTEGER },
+                textoRespostaCorreta: { type: Type.STRING },
+                referencia: { type: Type.STRING },
+                justificativa: { type: Type.STRING },
+                glosa: { type: Type.STRING },
+                dica: { type: Type.STRING }
+              },
+              required: ["id", "enunciado", "opcoes", "indiceRespostaCorreta", "textoRespostaCorreta", "referencia", "justificativa", "glosa", "dica"]
+            }
+          }
+        },
+        required: ["titulo", "palavrasChave", "perguntas"]
+      }
+    };
+
+    // Modelos das linhas 2.5 e 3.7 ativam thinking por padrão.
+    // Desligar o thinkingBudget na geração de JSON estruturado evita estourar tokens/tempo e falhas 500/503 internas.
+    if (cleanModel.includes('3.7') || cleanModel.includes('2.5')) {
+      callConfig.thinkingConfig = { thinkingBudget: 0 };
+    }
+
     result = await genAI.models.generateContent({
-      model,
+      model: cleanModel,
       contents: [
         { role: "user", parts: [{ text: getSystemInstruction(config.librasEnabled, config.systemPrompt) + "\n\n" + prompt + "\n\nIMPORTANTE: Responda APENAS em JSON." }] }
       ],
-      config: {
-        temperature: config.temperature,
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
-          description: "Representação de um quiz educacional",
-          properties: {
-            titulo: { type: Type.STRING, description: "O título cativante do quiz." },
-            palavrasChave: { type: Type.ARRAY, items: { type: Type.STRING }, description: "Termos principais que definem o foco temático." },
-            perguntas: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  id: { type: Type.STRING },
-                  enunciado: { type: Type.STRING },
-                  opcoes: { type: Type.ARRAY, items: { type: Type.STRING } },
-                  indiceRespostaCorreta: { type: Type.INTEGER },
-                  textoRespostaCorreta: { type: Type.STRING },
-                  referencia: { type: Type.STRING },
-                  justificativa: { type: Type.STRING },
-                  glosa: { type: Type.STRING },
-                  dica: { type: Type.STRING }
-                },
-                required: ["id", "enunciado", "opcoes", "indiceRespostaCorreta", "textoRespostaCorreta", "referencia", "justificativa", "glosa", "dica"]
-              }
-            }
-          },
-          required: ["titulo", "palavrasChave", "perguntas"]
-        }
-      }
+      config: callConfig
     });
   } catch (sdkErr: any) {
     const errMsg = String(sdkErr?.message || sdkErr || '').toLowerCase();
@@ -950,77 +990,127 @@ export const generateQuizContent = async (apiKey: string, config: QuizConfig, gl
   }
   const effectiveProvider = provider;
 
-  // Se apiKey não for um token de API direto de cliente (ex: AIza... ou sk-...), encaminha via Cloud Function Proxy Serverless
+  // Se apiKey não for um token de API direto de cliente (ex: AIza... ou sk-...), encaminha via Supabase
   const isDirectApiKey = apiKey.startsWith("AIza") || apiKey.startsWith("sk-") || apiKey.startsWith("gsk_");
-  
   if (!isDirectApiKey) {
     try {
-      const functionUrl = "https://us-central1-avalia-jw-quiz.cloudfunctions.net/generateQuizProxy";
-      const resp = await fetch(functionUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          secretCode: apiKey,
-          provider: effectiveProvider,
-          model,
-          theme: config.mode,
-          subTopic: config.subTopic || config.specificTopic,
-          count: config.count,
-          temperature: config.temperature,
-          globalExclusions,
-          usedTopics: (config.usedTopics || []).slice(0, 40),
-          allowedPageDomains: (config as any).allowedPageDomains || []
-        })
+      const quiz = await generateQuizWithSupabase(apiKey, {
+        provider: effectiveProvider,
+        model,
+        theme: config.mode,
+        subTopic: config.subTopic || config.specificTopic,
+        count: config.count,
+        temperature: config.temperature,
+        globalExclusions,
+        usedTopics: (config.usedTopics || []).slice(0, 40)
       });
-
-      if (!resp.ok) {
-        const errorData = await resp.json().catch(() => ({}));
-        throw new Error(errorData.error || `Erro HTTP ${resp.status} na geração serverless.`);
-      }
-
-      const data = await resp.json();
-      if (!data.quiz) throw new Error("O servidor proxy não retornou um quiz válido.");
-      
-      // Registra modelo como testado e compativel
-      recordModelCompatibilityStatus(effectiveProvider, model, 'compatible');
-
-      logTelemetryEvent({
-        eventType: 'quiz_generated',
-        errorCode: '200',
-        appName,
-        title: data.quiz.title,
-        topic: config.mode,
-        aiModel: `proxy/${effectiveProvider}/${model}`,
-        clientId: getClientId(),
-        durationMs: Date.now() - startTime
-      });
-
-      return shuffleQuizOptions(data.quiz, config.quizFormat);
+      return shuffleQuizOptions(quiz, config.quizFormat);
     } catch (e: any) {
-      console.error("Erro na geração via Cloud Function generateQuizProxy:", e);
-      throw new Error(e.message || "Falha ao gerar quiz via servidor proxy.");
+      console.error("Erro na geração via Supabase generateQuizWithSupabase:", e);
+      throw new Error(e.message || "Falha ao gerar quiz via servidor Supabase.");
     }
   }
 
+  const fallbackConfig = await fetchAiFallbackConfig();
+  const timeoutMs = Math.max(5, fallbackConfig.timeout_seconds || 30) * 1000;
+  const maxAttempts = Math.max(1, fallbackConfig.max_attempts || 3);
+
+  // 1. Busca dinamicamente os modelos diretamente no endpoint oficial do provedor
+  let dynamicChain: string[] = [];
   try {
-    return await executeSingleQuizRequest(apiKey, config, globalExclusions, effectiveProvider, model, startTime, appName);
-  } catch (e: any) {
-    const statusStr = e?.status || e?.code || '400';
-    const friendlyMsg = parseApiErrorMessage(e?.message || String(e), statusStr);
+    const endpointModels = await fetchDynamicModels(effectiveProvider, apiKey, 'text');
+    // Filtra modelos retornados pelo endpoint:
+    // Se only_validated estiver ativo, considera modelos marcados como testados/validados e não bloqueados
+    const validatedFromEndpoint = endpointModels
+      .filter((m: any) => !m.isBlocked && (m.status === 'Oficial' || m.status === 'Padrão' || m.status === '' || m.status === 'Estável'))
+      .map((m: any) => m.value);
 
-    logTelemetryEvent({
-      eventType: 'error',
-      errorCode: String(statusStr),
-      errorMessage: friendlyMsg,
-      title: `Erro no Provedor ${effectiveProvider}`,
-      solution: 'Tente novamente em alguns instantes ou selecione outro modelo de IA.',
-      aiModel: `${effectiveProvider}/${model}`,
-      appName
-    });
-
-    console.error(`Erro ao gerar quiz com ${effectiveProvider} (${model}):`, e);
-    throw new Error(friendlyMsg);
+    // Prioriza ordem personalizada definida no admin para esse provedor se houver
+    const customOrder = fallbackConfig.preferred_order?.[effectiveProvider] || [];
+    const ordered = customOrder.filter((m: string) => validatedFromEndpoint.includes(m));
+    const others = validatedFromEndpoint.filter((m: string) => !ordered.includes(m));
+    dynamicChain = [...ordered, ...others];
+  } catch (err) {
+    console.warn(`[Fallback Dinâmico] Falha ao consultar endpoint de modelos de ${effectiveProvider}:`, err);
   }
+
+  // 2. Lista de modelos a tentar em cascata: modelo solicitado pelo usuário seguido pelos modelos dinâmicos validados
+  const candidateModels = [model, ...dynamicChain.filter((m: string) => m !== model)].slice(0, maxAttempts);
+
+  let lastError: any = null;
+
+  for (let attempt = 0; attempt < candidateModels.length; attempt++) {
+    const currentModel = candidateModels[attempt];
+    const isFallbackAttempt = attempt > 0;
+
+    try {
+      if (isFallbackAttempt) {
+        console.warn(`[Fallback IA] Acionando modelo alternativo ${attempt + 1}/${candidateModels.length}: ${effectiveProvider}/${currentModel}`);
+      }
+
+      // Executa a requisição com proteção de timeout configurável
+      const quizResult = await Promise.race([
+        executeSingleQuizRequest(apiKey, config, globalExclusions, effectiveProvider, currentModel, startTime, appName),
+        new Promise<GeneratedQuiz>((_, reject) =>
+          setTimeout(() => reject(new Error(`Tempo limite de ${fallbackConfig.timeout_seconds || 30}s atingido no modelo ${currentModel}.`)), timeoutMs)
+        )
+      ]);
+
+      if (isFallbackAttempt) {
+        logTelemetryEvent({
+          eventType: 'ai_fallback_resolved',
+          appName,
+          aiModel: `${effectiveProvider}/${currentModel}`,
+          metadata: {
+            originalModel: model,
+            resolvedModel: currentModel,
+            attemptIndex: attempt + 1
+          }
+        }).catch(() => {});
+      }
+
+      return quizResult;
+    } catch (e: any) {
+      lastError = e;
+      const statusStr = extractErrorStatusCode(e);
+      const friendlyMsg = parseApiErrorMessage(e?.message || String(e), statusStr);
+
+      console.warn(`[Falha IA] Modelo ${effectiveProvider}/${currentModel} falhou: ${friendlyMsg}`);
+
+      if (attempt < candidateModels.length - 1) {
+        const nextModel = candidateModels[attempt + 1];
+        logTelemetryEvent({
+          eventType: 'ai_fallback_triggered',
+          appName,
+          aiModel: `${effectiveProvider}/${currentModel}`,
+          errorCode: String(statusStr),
+          errorMessage: friendlyMsg,
+          metadata: {
+            failedModel: currentModel,
+            nextModel,
+            attemptIndex: attempt + 1
+          }
+        }).catch(() => {});
+      }
+    }
+  }
+
+  // Se todos os modelos da cadeia falharem, reporta erro estruturado sem fallbacks simulados
+  const finalStatusStr = extractErrorStatusCode(lastError);
+  const finalFriendlyMsg = parseApiErrorMessage(lastError?.message || String(lastError), finalStatusStr);
+
+  logTelemetryEvent({
+    eventType: 'error',
+    errorCode: String(finalStatusStr),
+    errorMessage: finalFriendlyMsg,
+    title: `Erro no Provedor ${effectiveProvider}`,
+    solution: 'Todos os modelos da cadeia de fallback falharam. Verifique cotas, saldo ou conectividade.',
+    aiModel: `${effectiveProvider}/${model}`,
+    appName
+  });
+
+  console.error(`Todos os modelos falharam para ${effectiveProvider} (${model}):`, lastError);
+  throw new Error(finalFriendlyMsg);
 };
 
 export const generateReplacementQuestion = async (apiKey: string, config: QuizConfig, avoidQuestionText: string, provider: AiProvider, model: string, appName: string): Promise<QuizQuestion> => {
@@ -1189,22 +1279,18 @@ export const generateReplacementQuestion = async (apiKey: string, config: QuizCo
   }
 
   const genAI = getSDKInstance(apiKey);
+  const cleanModel = sanitizeGoogleModelName(model);
 
   const topicPrompt = getTopicPrompt(config);
   const formatInstruction = getFormatInstruction(config);
   const prompt = `Gere uma nova pergunta para o tema: ${topicPrompt}. Dificuldade: ${config.difficulty}. NÃO repita esta ideia: "${avoidQuestionText}". ${formatInstruction}`;
 
-  const result = await genAI.models.generateContent({
-    model,
-    contents: [
-      { role: "user", parts: [{ text: getSystemInstruction(config.librasEnabled, config.systemPrompt) + "\n\n" + prompt + "\n\nIMPORTANTE: Responda APENAS em JSON." }] }
-    ],
-    config: {
-      temperature: config.temperature,
-      responseMimeType: "application/json",
-      responseSchema: {
-        type: Type.OBJECT,
-        description: "Representação de uma única pergunta do quiz",
+  const callConfig: any = {
+    temperature: config.temperature,
+    responseMimeType: "application/json",
+    responseSchema: {
+      type: Type.OBJECT,
+      description: "Representação de uma única pergunta do quiz",
         properties: {
           id: { type: Type.STRING, description: "Identificador único." },
           enunciado: { type: Type.STRING, description: "Texto da pergunta." },
@@ -1218,10 +1304,21 @@ export const generateReplacementQuestion = async (apiKey: string, config: QuizCo
         },
         required: ["id", "enunciado", "opcoes", "indiceRespostaCorreta", "textoRespostaCorreta", "referencia", "justificativa", "glosa", "dica"]
       }
-    }
-  });
+    };
 
-  const text = result.text;
+    if (cleanModel.includes('3.7') || cleanModel.includes('2.5')) {
+      callConfig.thinkingConfig = { thinkingBudget: 0 };
+    }
+
+    const result = await genAI.models.generateContent({
+      model: cleanModel,
+      contents: [
+        { role: "user", parts: [{ text: getSystemInstruction(config.librasEnabled, config.systemPrompt) + "\n\n" + prompt + "\n\nIMPORTANTE: Responda APENAS em JSON." }] }
+      ],
+      config: callConfig
+    });
+
+    const text = result.text;
   if (!text) throw new Error("Falha ao gerar pergunta.");
   try {
     const p = JSON.parse(cleanJson(text));
@@ -1314,28 +1411,35 @@ export const evaluateFreeResponse = async (apiKey: string, question: string, mod
     }
 
     const genAI = getSDKInstance(apiKey);
+    const cleanModel = sanitizeGoogleModelName(model);
 
     const prompt = `Avalie a resposta do jogador. Pergunta: "${question}". Gabarito esperado: "${modelAnswer}". Resposta do jogador: "${userAnswer}".`;
 
+    const evalConfig: any = {
+      temperature: 0.3,
+      responseMimeType: "application/json",
+      responseSchema: {
+        type: Type.OBJECT,
+        description: "Resultado da avaliação de resposta livre",
+        properties: {
+          score: { type: Type.NUMBER, description: "Pontuação de 0.0 a 1.0 (float)." },
+          feedback: { type: Type.STRING, description: "Explicação didática sobre a avaliação." },
+          isCorrect: { type: Type.BOOLEAN, description: "Indica se a resposta é aceitável." }
+        },
+        required: ["score", "feedback", "isCorrect"]
+      }
+    };
+
+    if (cleanModel.includes('3.7') || cleanModel.includes('2.5')) {
+      evalConfig.thinkingConfig = { thinkingBudget: 0 };
+    }
+
     const result = await genAI.models.generateContent({
-      model,
+      model: cleanModel,
       contents: [
         { role: "user", parts: [{ text: getSystemInstruction(false) + "\n\n" + prompt + "\n\nIMPORTANTE: Responda APENAS em JSON." }] }
       ],
-      config: {
-        temperature: 0.3,
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
-          description: "Resultado da avaliação de resposta livre",
-          properties: {
-            score: { type: Type.NUMBER, description: "Pontuação de 0.0 a 1.0 (float)." },
-            feedback: { type: Type.STRING, description: "Explicação didática sobre a avaliação." },
-            isCorrect: { type: Type.BOOLEAN, description: "Indica se a resposta é aceitável." }
-          },
-          required: ["score", "feedback", "isCorrect"]
-        }
-      }
+      config: evalConfig
     });
 
     const text = result.text;
@@ -1428,12 +1532,13 @@ Responda às perguntas do usuário mantendo o contexto da conversa anterior, de 
     ];
 
     const result = await genAI.models.generateContent({
-      model: model,
+      model: sanitizeGoogleModelName(model),
       contents: formattedContents
     });
     return result.text || "Sem resposta.";
   } catch (error: any) {
-    const friendlyMsg = parseApiErrorMessage(error?.message || String(error), error?.status || 429);
+    const statusCode = extractErrorStatusCode(error);
+    const friendlyMsg = parseApiErrorMessage(error?.message || String(error), statusCode);
     throw new Error(friendlyMsg);
   }
 };
@@ -1518,7 +1623,7 @@ export const generateSpeech = async (apiKey: string, text: string, config: TTSCo
   for (const currentModel of modelsToTry) {
     try {
       const result = await genAI.models.generateContent({
-        model: currentModel,
+        model: sanitizeGoogleModelName(currentModel),
         contents: [{ role: 'user', parts: [{ text }] }],
         config: {
           responseModalities: [Modality.AUDIO],

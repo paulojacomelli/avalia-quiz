@@ -5,4 +5,8 @@ export * from './liveApiService';
 export * from './resolveAutoConnection';
 export * from './rateLimiter';
 export * from './themeUtils';
-export * from './firebase';
+export * from './supabase';
+export { db, storage, auth, functions, httpsCallable, googleProvider } from './firebase';
+export * as firebaseServices from './firebase';
+
+

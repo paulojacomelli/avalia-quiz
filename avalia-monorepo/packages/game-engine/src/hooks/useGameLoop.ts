@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { 
-  GeneratedQuiz, QuizConfig, Team, ApiErrorDetail, LOADING_MESSAGES, TUTORIAL_CONFIG, TUTORIAL_DATA, Difficulty, QuizQuestion, AiProvider 
+  GeneratedQuiz, QuizConfig, Team, ApiErrorDetail, LOADING_MESSAGES, TUTORIAL_CONFIG, TUTORIAL_DATA, Difficulty, QuizQuestion, AiProvider, TopicMode 
 } from '@avalia/core';
 import { 
   generateQuizContent, generateReplacementQuestion, preGenerateQuizAudio,
@@ -210,37 +210,36 @@ export function useGameLoop({
       parsed = {
         code: '404',
         title: 'Modelo Indisponível (404)',
-        message: 'O modelo de IA selecionado não está disponível gratuitamente ou a rota foi alterada.',
-        solution: 'Selecione um modelo ativo no painel de configurações (ex: Gemini 3.5 Flash).'
+        message: rawMsg,
+        solution: 'Selecione um modelo ativo no painel de configurações (ex: Gemini 2.5 Flash).'
       };
     } else if (msgLower.includes('503') || msgLower.includes('high demand') || msgLower.includes('overloaded') || msgLower.includes('service_unavailable')) {
       parsed = {
         code: '503',
         title: 'Servidor Sobrecarregado (503)',
-        message: 'O servidor de Inteligência Artificial está enfrentando uma alta demanda temporária no momento.',
+        message: rawMsg,
         solution: 'Aguarde alguns segundos e tente novamente.'
       };
     } else if (msgLower.includes('402') || msgLower.includes('insufficient_quota') || msgLower.includes('saldo') || msgLower.includes('out of credits')) {
       parsed = {
         code: '402',
         title: 'Saldo API Insuficiente (402)',
-        message: 'O saldo da conta do provedor de IA esgotou ou não possui créditos ativos.',
+        message: rawMsg,
         solution: 'Recarregue o saldo do provedor de IA no painel correspondente.'
       };
-    } else if (msgLower.includes('429') || msgLower.includes('quota') || msgLower.includes('exceeded limit')) {
+    } else if (msgLower.includes('429') || msgLower.includes('quota') || msgLower.includes('exceeded limit') || msgLower.includes('resource_exhausted')) {
       parsed = { 
         code: '429', 
         title: 'Limite Excedido (429)', 
-        message: 'A cota de requisições da API foi atingida temporariamente.', 
-        solution: 'O sistema entrará em pausa por 60 segundos.' 
+        message: rawMsg, 
+        solution: 'Limite de requisições por minuto (RPM) ou dia atingido no provedor. Aguarde instantes ou selecione outro modelo.' 
       };
-      setCooldownTime(60);
       stopSpeech();
     } else if (msgLower.includes('403') || msgLower.includes('401') || msgLower.includes('api_key_invalid') || msgLower.includes('invalid api key') || msgLower.includes('unauthorized') || msgLower.includes('permission_denied')) {
       parsed = { 
         code: '403', 
         title: 'Chave Inválida (403)', 
-        message: 'A chave de API configurada foi rejeitada ou é inválida.', 
+        message: rawMsg, 
         solution: 'Verifique se a sua Chave de API está correta no painel de configurações.' 
       };
     } else if (msgLower.includes('400') || msgLower.includes('bad request') || msgLower.includes('invalid argument') || msgLower.includes('invalid_argument')) {
@@ -254,22 +253,22 @@ export function useGameLoop({
       parsed = { 
         code: 'NETWORK', 
         title: 'Erro de Conexão (Rede/CORS)', 
-        message: 'O navegador não conseguiu conectar ao provedor de IA.', 
+        message: rawMsg, 
         solution: 'Verifique sua conexão com a internet ou adicione uma chave direta no painel.' 
       };
     } else if (msgLower.includes('safety') || msgLower.includes('blocked') || msgLower.includes('finish_reason_safety')) {
       parsed = { 
         code: 'SAFETY', 
         title: 'Conteúdo Bloqueado', 
-        message: 'A IA recusou a geração devido aos filtros de segurança.', 
+        message: rawMsg, 
         solution: 'Tente escolher outro tema ou modificar a descrição.' 
       };
     } else if (msgLower.includes('500') || msgLower.includes('internal error')) {
       parsed = {
         code: '500',
-        title: 'Erro Interno do Servidor (500)',
-        message: 'Ocorreu uma falha interna nos servidores do provedor de IA.',
-        solution: 'Aguarde um momento e tente novamente.'
+        title: 'Erro no Servidor de IA (500)',
+        message: rawMsg,
+        solution: 'Aguarde um momento e tente novamente ou selecione outro modelo de IA.'
       };
     } else {
       parsed = { 

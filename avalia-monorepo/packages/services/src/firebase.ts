@@ -2,7 +2,7 @@ import { initializeApp } from "firebase/app";
 import { getFirestore, collection, addDoc, query, orderBy, limit, getDocs, getDoc, serverTimestamp, where, doc, updateDoc, onSnapshot } from "firebase/firestore";
 import { getStorage, ref, uploadString, getDownloadURL } from "firebase/storage";
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged, signInAnonymously, User } from "firebase/auth";
-import { GeneratedQuiz, QuizQuestion, TelemetryLogEntry } from "../types";
+import { GeneratedQuiz, QuizQuestion, TelemetryLogEntry } from "@avalia/core";
 import { resolveThemeLabel } from "./themeUtils";
 
 const firebaseConfig = {
