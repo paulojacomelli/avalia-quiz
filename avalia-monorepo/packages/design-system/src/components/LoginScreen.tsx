@@ -926,16 +926,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         <div className="mt-14 text-[10px] uppercase font-bold tracking-[0.10em] text-gray-600 opacity-60">
           O sistema não armazena chaves de API nem informações pessoais
         </div>
-
-        {onOpenAdmin && (
-          <button
-            type="button"
-            onClick={onOpenAdmin}
-            className="mt-3 text-[10px] text-gray-600 hover:text-amber-400 font-semibold tracking-wider transition-colors cursor-pointer"
-          >
-            Acessar Painel Admin
-          </button>
-        )}
       </div>
 
       {/* Overlay de Carregamento */}

@@ -50,7 +50,7 @@ export function useSignLanguage({
 
     vlibrasRef.current.play(sanitized);
     if (emotion) vlibrasRef.current.setEmotion(emotion);
-  }, [vlibrasDict]);
+  }, []);
 
   const handleAnswerLibrasEmotion = useCallback((isCorrect: boolean) => {
     if (interfaceLanguage === 'libras' && vlibrasRef.current) {
