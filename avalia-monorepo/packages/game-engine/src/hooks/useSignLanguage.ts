@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { 
-  GeneratedQuiz, GLOSAS_VALIDADAS, sanitizarGlosa, sanitizeGlosaStrict, loadVLibrasDictionary 
+  GeneratedQuiz, GLOSAS_VALIDADAS, sanitizarGlosa 
 } from '@avalia/core';
 import { VLibrasHandle } from '@avalia/design-system';
 
@@ -26,7 +26,6 @@ export function useSignLanguage({
   onReadyChange
 }: UseSignLanguageProps) {
   const vlibrasRef = useRef<VLibrasHandle>(null);
-  const [vlibrasDict, setVlibrasDict] = useState<Set<string> | null>(null);
   const [vlibrasSpeed, setVlibrasSpeed] = useState(1);
   const [vlibrasAvatar, setVlibrasAvatar] = useState('icaro');
   const [vlibrasPlaying, setVlibrasPlaying] = useState(true);
@@ -42,29 +41,10 @@ export function useSignLanguage({
     8: "ATIVAR AJUDAS DICA OU CHAT IA"
   };
 
-  // --- Dictionary Loading ---
-  useEffect(() => {
-    const loadDict = async () => {
-      try {
-        const dict = await loadVLibrasDictionary();
-        setVlibrasDict(dict);
-        console.log(`[SignLanguage] ✅ Dicionário carregado: ${dict.size} tokens`);
-      } catch (err) {
-        console.error('[SignLanguage] ❌ Falha ao carregar dicionário:', err);
-      }
-    };
-    loadDict();
-  }, []);
-
   const playGlosaSegura = useCallback((glosa: string, emotion?: string) => {
     if (!vlibrasRef.current || !glosa || glosa.trim().length === 0) return;
 
-    let sanitized = glosa;
-    if (vlibrasDict && vlibrasDict.size > 0) {
-      sanitized = sanitizeGlosaStrict(glosa, vlibrasDict);
-    } else {
-      sanitized = sanitizarGlosa(glosa);
-    }
+    const sanitized = sanitizarGlosa(glosa);
 
     if (!sanitized || sanitized.trim().length === 0) return;
 

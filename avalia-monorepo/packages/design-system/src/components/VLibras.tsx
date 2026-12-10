@@ -70,18 +70,7 @@ let scriptLoaded = false;
       resolve(); 
     };
     s.onerror = () => {
-      console.warn('Falha ao carregar vlibras-player.js local, tentando CDN oficial...');
-      // Fallback para CDN oficial se o script local falhar
-      const fallbackScript = document.createElement('script');
-      fallbackScript.src = 'https://vlibras.gov.br/app/vlibras-plugin.js';
-      fallbackScript.async = true;
-      fallbackScript.crossOrigin = 'anonymous';
-      fallbackScript.onload = () => {
-        scriptLoaded = true;
-        resolve();
-      };
-      fallbackScript.onerror = () => reject(new Error('Falha ao carregar vlibras-plugin.js de ambas as fontes'));
-      document.body.appendChild(fallbackScript);
+      reject(new Error('Falha ao carregar vlibras-player.js local'));
     };
     document.body.appendChild(s);
   });
