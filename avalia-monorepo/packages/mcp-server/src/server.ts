@@ -2,11 +2,11 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { AppTargetSchema, CreateQuizBaseSchema, CreateQuizInputSchema } from './schemas.js';
 import { getQuizSpec } from './app-specs.js';
 import { saveSharedQuiz } from './firestore.js';
-import type { WriteRateLimiter } from './rate-limit.js';
+import type { RateLimiter } from './rate-limit.js';
 
 export function createAvaliaMcpServer(
   clientKey: string,
-  rateLimiter: WriteRateLimiter
+  rateLimiter: RateLimiter
 ): McpServer {
   const server = new McpServer({
     name: 'avalia-mcp-server',
@@ -57,7 +57,7 @@ export function createAvaliaMcpServer(
         };
       }
 
-      const rate = rateLimiter.check(clientKey);
+      const rate = await rateLimiter.check(clientKey);
       if (!rate.allowed) {
         return {
           isError: true,

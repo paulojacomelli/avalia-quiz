@@ -68,6 +68,17 @@ export interface SharedQuizDocument {
   questions: SharedQuizQuestion[];
 }
 
+const APP_BY_STORAGE_PREFIX: Record<string, SharedQuizDocument['app']> = {
+  'generic-quiz': 'avalia-quiz',
+  'jw-quiz': 'avalia-jw-quiz',
+  'kids-quiz': 'avalia-kids-quiz',
+};
+
+/** Um quiz só pode ser aberto no app para o qual foi criado. Prefixo desconhecido é recusado. */
+export function isSharedQuizForApp(doc: Pick<SharedQuizDocument, 'app'>, storagePrefix: string): boolean {
+  return APP_BY_STORAGE_PREFIX[storagePrefix] === doc.app;
+}
+
 const SHARED_QUIZ_ID_REGEX = /^[a-zA-Z0-9_-]{4,128}$/;
 
 export function extractSharedQuizIdFromSearch(search: string): string | null {

@@ -3,7 +3,7 @@ import { useAuth } from './contexts/AuthContext';
 import {
   GeneratedQuiz, QuizConfig, Team, HintType, ApiErrorDetail,
   TUTORIAL_CONFIG, TUTORIAL_DATA, GLOSAS_VALIDADAS, AiProvider,
-  extractSharedQuizIdFromSearch, convertSharedQuizToGeneratedQuiz
+  extractSharedQuizIdFromSearch, convertSharedQuizToGeneratedQuiz, isSharedQuizForApp
 } from '@avalia/core';
 import {
   playSound, speakText, stopSpeech, resolveAiModelLabel, validateApiKey, logTelemetryEvent, getClientId,
@@ -207,6 +207,15 @@ export default function GameEngine({ appConfig, isCanary: isCanaryProp, onGameSt
           });
           return;
         }
+        if (!isSharedQuizForApp(doc, storagePrefix)) {
+          game.setErrorDetail({
+            title: 'Quiz de outro aplicativo',
+            message: 'Este link pertence a outro aplicativo Avalia e não pode ser aberto aqui.',
+            solution: 'Abra o link original recebido ou solicite um novo.',
+            code: 'SHARED_QUIZ_WRONG_APP',
+          });
+          return;
+        }
         const { quiz, config } = convertSharedQuizToGeneratedQuiz(doc, appConfig);
         game.startSharedQuiz(quiz, config);
       } catch (err) {
@@ -224,7 +233,7 @@ export default function GameEngine({ appConfig, isCanary: isCanaryProp, onGameSt
     return () => {
       cancelled = true;
     };
-  }, [appConfig, game.startSharedQuiz, game.setErrorDetail]);
+  }, [appConfig, storagePrefix, game.startSharedQuiz, game.setErrorDetail]);
 
   // Hook de Narração Reativo
   const narration = useNarration({

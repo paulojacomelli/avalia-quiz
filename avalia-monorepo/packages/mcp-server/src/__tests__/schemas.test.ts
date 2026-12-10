@@ -159,3 +159,11 @@ describe('CreateQuizInputSchema', () => {
     expect(result.success).toBe(true);
   });
 });
+
+describe('limites de tamanho', () => {
+  it('recusa textos acima do máximo', () => {
+    const payload = makeValidPayload();
+    payload.title = 'a'.repeat(201);
+    expect(CreateQuizInputSchema.safeParse(payload).success).toBe(false);
+  });
+});

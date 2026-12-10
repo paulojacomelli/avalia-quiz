@@ -1,3 +1,4 @@
+import { isSharedQuizForApp } from './sharedQuiz';
 import { describe, it, expect } from 'vitest';
 import { Difficulty, QuizFormat, TopicMode } from './types';
 import {
@@ -80,5 +81,13 @@ describe('convertSharedQuizToGeneratedQuiz', () => {
     expect(config.count).toBe(1);
     expect(config.timeLimit).toBe(45);
     expect(config.quizFormat).toBe(QuizFormat.MULTIPLE_CHOICE);
+  });
+});
+
+describe('isSharedQuizForApp', () => {
+  it('aceita apenas o app para o qual o quiz foi criado', () => {
+    expect(isSharedQuizForApp({ app: 'avalia-kids-quiz' }, 'kids-quiz')).toBe(true);
+    expect(isSharedQuizForApp({ app: 'avalia-quiz' }, 'kids-quiz')).toBe(false);
+    expect(isSharedQuizForApp({ app: 'avalia-quiz' }, 'desconhecido')).toBe(false);
   });
 });

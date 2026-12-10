@@ -3,7 +3,7 @@ import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { getAppBaseUrl } from './app-specs.js';
 import { QUIZ_SCHEMA_VERSION, type CreateQuizInput } from './schemas.js';
 
-function ensureFirebaseAdmin(): void {
+export function ensureFirebaseAdmin(): void {
   if (getApps().length > 0) {
     return;
   }

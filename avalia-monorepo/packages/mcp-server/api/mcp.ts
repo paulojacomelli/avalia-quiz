@@ -1,9 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { createAvaliaMcpServer } from '../src/server.js';
-import { WriteRateLimiter } from '../src/rate-limit.js';
+import { FirestoreRateLimiter } from '../src/rate-limit.js';
 
-const writeRateLimiter = new WriteRateLimiter();
+const writeRateLimiter = new FirestoreRateLimiter();
 
 function getClientIp(req: IncomingMessage): string {
   const forwarded = req.headers['x-forwarded-for'];

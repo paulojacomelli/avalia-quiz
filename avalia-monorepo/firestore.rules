@@ -79,7 +79,8 @@ service cloud.firestore {
     // ─── Coleção: shared_quizzes ─────────────────────────────────────────────
     // Quizzes pré-gerados via MCP. Leitura pública para links ?quiz={id}; escrita exclusiva via Admin SDK.
     match /shared_quizzes/{quizId} {
-      allow read: if true;
+      allow get: if true;
+      allow list: if false;
       allow write: if false;
     }
 
