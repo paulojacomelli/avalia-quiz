@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
-import { getFirestore, Timestamp } from 'firebase-admin/firestore';
-import { ensureFirebaseAdmin } from './firestore.js';
+import { supabaseRequest } from './store.js';
 
 export interface RateLimitResult {
   allowed: boolean;
@@ -53,35 +52,20 @@ export class WriteRateLimiter implements RateLimiter {
 }
 
 /**
- * Persistido no Firestore: vale entre instâncias serverless.
- * A coleção é fechada para clientes pelo bloqueio padrão das regras.
- * O IP é gravado apenas como hash. Se o Firestore falhar, a escrita é recusada.
+ * Persistido no Supabase: vale entre instâncias serverless.
+ * O IP é gravado apenas como hash. Se o Supabase falhar, a escrita é recusada.
  */
-export class FirestoreRateLimiter implements RateLimiter {
+export class SupabaseRateLimiter implements RateLimiter {
   constructor(
     private readonly maxRequests = DEFAULT_MAX,
     private readonly windowMs = DEFAULT_WINDOW_MS
   ) {}
 
   async check(clientKey: string): Promise<RateLimitResult> {
-    ensureFirebaseAdmin();
-    const db = getFirestore();
-    const id = createHash('sha256').update(clientKey).digest('hex');
-    const ref = db.collection('mcp_rate_limits').doc(id);
-
-    return db.runTransaction(async (tx) => {
-      const snap = await tx.get(ref);
-      const now = Date.now();
-      const { timestamps, result } = slideWindow(
-        snap.data()?.timestamps ?? [],
-        now,
-        this.maxRequests,
-        this.windowMs
-      );
-      if (result.allowed) {
-        tx.set(ref, { timestamps, expiresAt: Timestamp.fromMillis(now + this.windowMs) });
-      }
-      return result;
+    return supabaseRequest<RateLimitResult>('rpc/check_mcp_rate_limit', {
+      p_key: createHash('sha256').update(clientKey).digest('hex'),
+      p_max: this.maxRequests,
+      p_window_ms: this.windowMs,
     });
   }
 }

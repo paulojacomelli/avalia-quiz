@@ -1,5 +1,5 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import { GeneratedQuiz, QuizQuestion, TelemetryLogEntry, UserProfile, AiFallbackConfig } from '@avalia/core';
+import { GeneratedQuiz, QuizQuestion, TelemetryLogEntry, UserProfile, AiFallbackConfig, SharedQuizDocument } from '@avalia/core';
 import { resolveThemeLabel } from './themeUtils';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || 'https://nmddlnucluoskbketmmc.supabase.co';
@@ -832,3 +832,10 @@ export const saveAiFallbackConfig = async (config: AiFallbackConfig): Promise<vo
     }
 };
 
+
+/** Quiz compartilhado (?quiz=id), lido apenas por id. */
+export const getSharedQuizById = async (quizId: string): Promise<SharedQuizDocument | null> => {
+    const { data, error } = await supabase.rpc('get_shared_quiz', { p_id: quizId });
+    if (error) throw error;
+    return data as SharedQuizDocument | null;
+};

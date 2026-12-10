@@ -23630,53 +23630,42 @@ function getQuizSpec(app) {
   };
 }
 
-// ../../packages/mcp-server/src/firestore.ts
-import { initializeApp, cert, applicationDefault, getApps } from "firebase-admin/app";
-import { getFirestore, FieldValue } from "firebase-admin/firestore";
-function ensureFirebaseAdmin() {
-  if (getApps().length > 0) {
-    return;
+// ../../packages/mcp-server/src/store.ts
+async function supabaseRequest(path, body) {
+  const url = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_SECRET_KEY;
+  if (!url || !key) {
+    throw new Error("Credenciais do Supabase n\xE3o configuradas. Defina SUPABASE_URL e SUPABASE_SECRET_KEY.");
   }
-  const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
-  if (serviceAccountJson) {
-    const parsed = JSON.parse(serviceAccountJson);
-    initializeApp({ credential: cert(parsed) });
-    return;
+  const headers = {
+    apikey: key,
+    "Content-Type": "application/json",
+    Prefer: "return=representation"
+  };
+  if (key.startsWith("eyJ")) headers.Authorization = `Bearer ${key}`;
+  const response = await fetch(`${url.replace(/\/+$/, "")}/rest/v1/${path}`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body)
+  });
+  if (!response.ok) {
+    throw new Error(`Supabase respondeu ${response.status}: ${await response.text()}`);
   }
-  const projectId = process.env.FIREBASE_PROJECT_ID;
-  const clientEmail = process.env.FIREBASE_CLIENT_EMAIL;
-  const privateKey = process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, "\n");
-  if (projectId && clientEmail && privateKey) {
-    initializeApp({
-      credential: cert({
-        projectId,
-        clientEmail,
-        privateKey
-      })
-    });
-    return;
-  }
-  if (process.env.GOOGLE_APPLICATION_CREDENTIALS) {
-    initializeApp({ credential: applicationDefault() });
-    return;
-  }
-  throw new Error(
-    "Credenciais do Firebase Admin n\xE3o configuradas. Defina FIREBASE_SERVICE_ACCOUNT_JSON, ou (FIREBASE_PROJECT_ID + FIREBASE_CLIENT_EMAIL + FIREBASE_PRIVATE_KEY), ou GOOGLE_APPLICATION_CREDENTIALS."
-  );
+  return await response.json();
 }
 async function saveSharedQuiz(input) {
-  ensureFirebaseAdmin();
-  const db = getFirestore();
-  const docRef = await db.collection("shared_quizzes").add({
-    ...input,
-    schemaVersion: QUIZ_SCHEMA_VERSION,
-    source: "mcp",
-    createdAt: FieldValue.serverTimestamp()
+  const [row] = await supabaseRequest("shared_quizzes?select=id", {
+    data: {
+      ...input,
+      schemaVersion: QUIZ_SCHEMA_VERSION,
+      source: "mcp",
+      createdAt: (/* @__PURE__ */ new Date()).toISOString()
+    }
   });
   const baseUrl = getAppBaseUrl(input.app).replace(/\/+$/, "");
   return {
-    id: docRef.id,
-    url: `${baseUrl}/?quiz=${docRef.id}`
+    id: row.id,
+    url: `${baseUrl}/?quiz=${row.id}`
   };
 }
 
@@ -23774,50 +23763,24 @@ function createAvaliaMcpServer(clientKey, rateLimiter) {
 
 // ../../packages/mcp-server/src/rate-limit.ts
 import { createHash } from "node:crypto";
-import { getFirestore as getFirestore2, Timestamp } from "firebase-admin/firestore";
 var DEFAULT_MAX = Number(process.env.MCP_RATE_LIMIT_MAX || 10);
 var DEFAULT_WINDOW_MS = Number(process.env.MCP_RATE_LIMIT_WINDOW_MS || 15 * 60 * 1e3);
-function slideWindow(previous, now, maxRequests, windowMs) {
-  const timestamps = previous.filter((ts) => ts > now - windowMs);
-  if (timestamps.length >= maxRequests) {
-    const retryAfterSeconds = Math.max(1, Math.ceil((timestamps[0] + windowMs - now) / 1e3));
-    return { timestamps, result: { allowed: false, remaining: 0, retryAfterSeconds } };
-  }
-  timestamps.push(now);
-  return {
-    timestamps,
-    result: { allowed: true, remaining: maxRequests - timestamps.length, retryAfterSeconds: 0 }
-  };
-}
-var FirestoreRateLimiter = class {
+var SupabaseRateLimiter = class {
   constructor(maxRequests = DEFAULT_MAX, windowMs = DEFAULT_WINDOW_MS) {
     this.maxRequests = maxRequests;
     this.windowMs = windowMs;
   }
   async check(clientKey) {
-    ensureFirebaseAdmin();
-    const db = getFirestore2();
-    const id = createHash("sha256").update(clientKey).digest("hex");
-    const ref = db.collection("mcp_rate_limits").doc(id);
-    return db.runTransaction(async (tx) => {
-      const snap = await tx.get(ref);
-      const now = Date.now();
-      const { timestamps, result } = slideWindow(
-        snap.data()?.timestamps ?? [],
-        now,
-        this.maxRequests,
-        this.windowMs
-      );
-      if (result.allowed) {
-        tx.set(ref, { timestamps, expiresAt: Timestamp.fromMillis(now + this.windowMs) });
-      }
-      return result;
+    return supabaseRequest("rpc/check_mcp_rate_limit", {
+      p_key: createHash("sha256").update(clientKey).digest("hex"),
+      p_max: this.maxRequests,
+      p_window_ms: this.windowMs
     });
   }
 };
 
 // ../../packages/mcp-server/api/mcp.ts
-var writeRateLimiter = new FirestoreRateLimiter();
+var writeRateLimiter = new SupabaseRateLimiter();
 function getClientIp(req) {
   const forwarded = req.headers["x-forwarded-for"];
   if (typeof forwarded === "string" && forwarded.trim()) {

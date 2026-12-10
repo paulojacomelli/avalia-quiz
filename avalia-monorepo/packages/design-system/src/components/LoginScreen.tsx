@@ -210,6 +210,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   onLoginWithProAccount,
   onOpenAdmin
 }) => {
+  // Se a foto falhar ao carregar, exibe a inicial do usuário.
+  const [brokenAvatar, setBrokenAvatar] = useState<string>();
+  const avatarSrc: string | undefined = user?.user_metadata?.avatar_url || userProfile?.avatarUrl;
   // Provedor e Chave
   const [provider, setProvider] = useState<AiProvider>('google-ai');
   const [isProvidersExpanded, setIsProvidersExpanded] = useState(false);
@@ -643,10 +646,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             ) : (
               <div className="w-full flex items-center justify-between px-1 mb-6 pb-2 border-b border-white/5">
                 <div className="flex items-center gap-3 truncate text-left">
-                  {user?.user_metadata?.avatar_url || userProfile?.avatarUrl ? (
+                  {avatarSrc && avatarSrc !== brokenAvatar ? (
                     <img
-                      src={user?.user_metadata?.avatar_url || userProfile?.avatarUrl}
-                      alt="Avatar"
+                      src={avatarSrc}
+                      alt=""
+                      referrerPolicy="no-referrer"
+                      onError={() => setBrokenAvatar(avatarSrc)}
                       className="w-8 h-8 rounded-full object-cover shrink-0"
                     />
                   ) : (

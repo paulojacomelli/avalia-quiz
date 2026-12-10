@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { AppTargetSchema, CreateQuizBaseSchema, CreateQuizInputSchema } from './schemas.js';
 import { getQuizSpec } from './app-specs.js';
-import { saveSharedQuiz } from './firestore.js';
+import { saveSharedQuiz } from './store.js';
 import type { RateLimiter } from './rate-limit.js';
 
 export function createAvaliaMcpServer(

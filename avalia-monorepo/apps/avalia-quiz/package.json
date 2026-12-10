@@ -1,7 +1,7 @@
 {
     "name": "@avalia/quiz",
     "private": true,
-    "version": "1.9.80",
+    "version": "1.9.81",
     "type": "module",
     "scripts": {
         "dev": "vite",
@@ -19,7 +19,6 @@
         "@google/genai": "^1.33.0",
         "@phosphor-icons/react": "^2.1.10",
         "firebase": "^12.8.0",
-        "firebase-admin": "^13.2.0",
         "react": "^19.2.3",
         "react-dom": "^19.2.3",
         "turbo": "^2.9.17"

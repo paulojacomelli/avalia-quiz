@@ -1,6 +1,6 @@
 {
     "name": "avalia-monorepo",
-    "version": "1.9.82",
+    "version": "1.9.83",
     "private": true,
     "license": "GPL-3.0-only",
     "workspaces": [

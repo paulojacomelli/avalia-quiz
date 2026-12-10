@@ -14,7 +14,7 @@ await build({
   platform: 'node',
   target: 'node22',
   format: 'esm',
-  external: ['firebase-admin', 'firebase-admin/*', 'node:*'],
+  external: ['node:*'],
   banner: {
     js: '// Bundle gerado automaticamente a partir de packages/mcp-server/api/mcp.ts',
   },

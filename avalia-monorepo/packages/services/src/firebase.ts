@@ -2,7 +2,7 @@ import { initializeApp } from "firebase/app";
 import { getFirestore, collection, addDoc, query, orderBy, limit, getDocs, getDoc, serverTimestamp, where, doc, updateDoc, onSnapshot } from "firebase/firestore";
 import { getStorage, ref, uploadString, getDownloadURL } from "firebase/storage";
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged, signInAnonymously, User } from "firebase/auth";
-import { GeneratedQuiz, QuizQuestion, SharedQuizDocument, TelemetryLogEntry } from "@avalia/core";
+import { GeneratedQuiz, QuizQuestion, TelemetryLogEntry } from "@avalia/core";
 import { resolveThemeLabel } from "./themeUtils";
 
 const firebaseConfig = {
@@ -25,19 +25,7 @@ export const functions = getFunctions(app);
 export { httpsCallable };
 
 const QUIZZES_COLLECTION = "generated_quizzes";
-const SHARED_QUIZZES_COLLECTION = "shared_quizzes";
 const TELEMETRY_COLLECTION = "telemetry_logs";
-
-export const getSharedQuizById = async (quizId: string): Promise<SharedQuizDocument | null> => {
-    const snap = await getDoc(doc(db, SHARED_QUIZZES_COLLECTION, quizId));
-    if (!snap.exists()) {
-        return null;
-    }
-    return {
-        id: snap.id,
-        ...(snap.data() as Omit<SharedQuizDocument, "id">),
-    };
-};
 
 export const googleProvider = new GoogleAuthProvider();
 
