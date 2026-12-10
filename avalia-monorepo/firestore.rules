@@ -76,6 +76,13 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
+    // ─── Coleção: shared_quizzes ─────────────────────────────────────────────
+    // Quizzes pré-gerados via MCP. Leitura pública para links ?quiz={id}; escrita exclusiva via Admin SDK.
+    match /shared_quizzes/{quizId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
     // ─── Bloqueio padrão ─────────────────────────────────────────────────────
     // Qualquer coleção não listada acima é completamente bloqueada.
     match /{document=**} {

@@ -6,7 +6,7 @@ export * from './resolveAutoConnection';
 export * from './rateLimiter';
 export * from './themeUtils';
 export * from './supabase';
-export { db, storage, auth, functions, httpsCallable, googleProvider } from './firebase';
+export { db, storage, auth, functions, httpsCallable, googleProvider, getSharedQuizById } from './firebase';
 export * as firebaseServices from './firebase';
 
 

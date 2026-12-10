@@ -604,6 +604,20 @@ export function useGameLoop({
     fetchGlobal();
   }, [appName]);
 
+  const startSharedQuiz = useCallback((quiz: GeneratedQuiz, config: QuizConfig) => {
+    setQuizConfig(config);
+    setQuizData(quiz);
+    setTimeLimit(config.timeLimit);
+    setTimeLeft(config.timeLimit);
+    setUserAnswers(new Array(quiz.questions.length).fill(null));
+    setCurrentQuestionIndex(0);
+    setIsCurrentQuestionAnswered(false);
+    setIsTutorialMode(false);
+    setErrorDetail(null);
+    setIsPrebuiltQuiz(true);
+    setGameState('READY_CHECK');
+  }, []);
+
   return {
     gameState, setGameState,
     quizConfig, setQuizConfig,
@@ -640,6 +654,7 @@ export function useGameLoop({
     handleSkipQuestion,
     handleStartTutorial,
     handlePlayPrebuilt,
+    startSharedQuiz,
     executeReset,
     handleUseHint
   };

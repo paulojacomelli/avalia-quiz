@@ -2,11 +2,12 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useAuth } from './contexts/AuthContext';
 import {
   GeneratedQuiz, QuizConfig, Team, HintType, ApiErrorDetail,
-  TUTORIAL_CONFIG, TUTORIAL_DATA, GLOSAS_VALIDADAS, AiProvider
+  TUTORIAL_CONFIG, TUTORIAL_DATA, GLOSAS_VALIDADAS, AiProvider,
+  extractSharedQuizIdFromSearch, convertSharedQuizToGeneratedQuiz
 } from '@avalia/core';
 import {
   playSound, speakText, stopSpeech, resolveAiModelLabel, validateApiKey, logTelemetryEvent, getClientId,
-  checkAccessCodeLock, registerFailedCodeAttempt, resetFailedCodeAttempts
+  checkAccessCodeLock, registerFailedCodeAttempt, resetFailedCodeAttempts, getSharedQuizById
 } from '@avalia/services';
 import {
   Translate, HandsClapping, SpeakerHigh, SpeakerSlash, House, CornersOut
@@ -186,6 +187,44 @@ export default function GameEngine({ appConfig, isCanary: isCanaryProp, onGameSt
       onGameStateChange(game.gameState);
     }
   }, [game.gameState, onGameStateChange]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const sharedQuizId = extractSharedQuizIdFromSearch(window.location.search);
+    if (!sharedQuizId) return;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const doc = await getSharedQuizById(sharedQuizId);
+        if (cancelled) return;
+        if (!doc) {
+          game.setErrorDetail({
+            title: 'Quiz não encontrado',
+            message: `O quiz compartilhado "${sharedQuizId}" não foi encontrado ou expirou.`,
+            solution: 'Verifique o link recebido ou solicite um novo link.',
+            code: 'SHARED_QUIZ_NOT_FOUND',
+          });
+          return;
+        }
+        const { quiz, config } = convertSharedQuizToGeneratedQuiz(doc, appConfig);
+        game.startSharedQuiz(quiz, config);
+      } catch (err) {
+        if (cancelled) return;
+        console.error('Erro ao carregar quiz compartilhado:', err);
+        game.setErrorDetail({
+          title: 'Erro ao carregar quiz',
+          message: 'Não foi possível carregar o quiz compartilhado no momento.',
+          solution: 'Recarregue a página ou tente novamente mais tarde.',
+          code: 'SHARED_QUIZ_LOAD_ERROR',
+        });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [appConfig, game.startSharedQuiz, game.setErrorDetail]);
 
   // Hook de Narração Reativo
   const narration = useNarration({
