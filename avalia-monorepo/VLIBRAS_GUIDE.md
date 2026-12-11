@@ -4,6 +4,9 @@
 **Versão Atual**: `1.4.5-beta` → `1.4.7`  
 **Status**: 🟢 Produção / Validado
 
+
+> **12/2026:** a referência atual é [docs/vlibras/](docs/vlibras/README.md). Onde este guia divergir, vale a de lá.
+
 ---
 
 ## 📌 1. Visão Geral & Arquitetura

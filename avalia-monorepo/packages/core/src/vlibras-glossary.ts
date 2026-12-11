@@ -20,7 +20,7 @@ export const VLIBRAS_DICTIONARY: Set<string> = new Set([
   "TCHAU",
   
   // Verbos comuns
-  "COMECAR",
+  "COMEÇAR",
   "CONTINUAR",
   "ESPERAR",
   "FICAR",
@@ -46,15 +46,15 @@ export const VLIBRAS_DICTIONARY: Set<string> = new Set([
   "PEQUENO",
   "BONITO",
   "FEIO",
-  "FACIL",
-  "DIFICIL",
-  "RAPIDO",
+  "FÁCIL",
+  "DIFÍCIL",
+  "RÁPIDO",
   "LENTO",
   
   // Numerais
   "UM",
   "DOIS",
-  "TRES",
+  "TRÊS",
   "QUATRO",
   "CINCO",
   "SEIS",
@@ -67,10 +67,10 @@ export const VLIBRAS_DICTIONARY: Set<string> = new Set([
   "PESSOA",
   "HOMEM",
   "MULHER",
-  "CRIANCA",
+  "CRIANÇA",
   "IDOSO",
-  "FAMILIA",
-  "MAE",
+  "FAMÍLIA",
+  "MÃE",
   "PAI",
   "FILHO",
   "FILHA",
@@ -84,7 +84,7 @@ export const VLIBRAS_DICTIONARY: Set<string> = new Set([
   // Palavras funcionais
   "E",
   "OU",
-  "NAO",
+  "NÃO",
   "SIM",
   "AGORA",
   "DEPOIS",
@@ -94,8 +94,8 @@ export const VLIBRAS_DICTIONARY: Set<string> = new Set([
   
   // Pontuação e marcadores
   "[PONTO]",
-  "[INTERROGACAO]",
-  "[EXCLAMACAO]",
+  "[INTERROGAÇÃO]",
+  "[EXCLAMAÇÃO]",
   
   // Específicos do app
   "PERGUNTA",
@@ -103,7 +103,7 @@ export const VLIBRAS_DICTIONARY: Set<string> = new Set([
   "CORRETO",
   "ERRADO",
   "TOTAL",
-  "NUMERO",
+  "NÚMERO",
   "TEMA",
   "ASSUNTO",
   "MODO",
@@ -113,7 +113,7 @@ export const VLIBRAS_DICTIONARY: Set<string> = new Set([
   "PREPARAR",
   "PRONTO",
   "VAMOS",
-  "VOCE",
+  "VOCÊ",
 ]);
 
 export const VLIBRAS_GLOSSARY: Record<string, string> = {
@@ -133,15 +133,15 @@ export const VLIBRAS_GLOSSARY: Record<string, string> = {
   "pergunta": "PERGUNTA",
   "resposta": "RESPOSTA",
   "configurar": "CONFIGURAR",
-  "começar": "COMECAR",
+  "começar": "COMEÇAR",
   "preparar": "PREPARAR",
   "pronto": "PRONTO",
   
   // Números
   "um": "UM",
   "dois": "DOIS",
-  "três": "TRES",
-  "tres": "TRES",
+  "três": "TRÊS",
+  "tres": "TRÊS",
   "quatro": "QUATRO",
   "cinco": "CINCO",
   
@@ -154,17 +154,17 @@ export const VLIBRAS_GLOSSARY: Record<string, string> = {
   "avançar": "IR",
   
   // Qualificadores
-  "fácil": "FACIL",
-  "facil": "FACIL",
+  "fácil": "FÁCIL",
+  "facil": "FÁCIL",
   "médio": "BOM",
   "medio": "BOM",
-  "difícil": "DIFICIL",
-  "dificil": "DIFICIL",
+  "difícil": "DIFÍCIL",
+  "dificil": "DIFÍCIL",
   
   // Conectivos
   "e": "E",
   "ou": "OU",
-  "não": "NAO",
+  "não": "NÃO",
   "agora": "AGORA",
   "depois": "DEPOIS",
   "então": "DEPOIS",
@@ -176,8 +176,8 @@ export const VLIBRAS_GLOSSARY: Record<string, string> = {
   "modo": "MODO",
   "ativo": "ATIVO",
   "vamos": "VAMOS",
-  "você": "VOCE",
-  "voce": "VOCE",
+  "você": "VOCÊ",
+  "voce": "VOCÊ",
   "tema": "TEMA",
   "assunto": "ASSUNTO",
   "gostar": "BOM",
@@ -189,46 +189,11 @@ export const VLIBRAS_GLOSSARY: Record<string, string> = {
 };
 
 /**
- * Sanitiza e valida uma glosa contra o dicionário VLibras
- * Remove tokens não encontrados e evita o fallback para soletração
- * 
- * @param glosa String de glosa a ser validada
- * @returns Glosa sanitizada ou vazia se nenhum token válido
+ * Normaliza uma glosa (caixa alta e espaços) sem descartar palavras.
+ * Sinal que não existe no dicionário é soletrado pelo avatar, o que preserva o sentido da frase.
  */
 export function sanitizarGlosa(glosa: string): string {
-  if (!glosa || glosa.trim().length === 0) return "";
-  
-  // Divide em tokens (palavras separadas por espaço)
-  const tokens = glosa.toUpperCase().trim().split(/\s+/);
-  
-  // Filtra apenas tokens que existem no dicionário
-  const validTokens = tokens.filter(token => {
-    // Verifica se está no dicionário direto
-    if (VLIBRAS_DICTIONARY.has(token)) {
-      return true;
-    }
-    
-    // Tenta remover sufixos de variação (.1, .2, etc)
-    const baseToken = token.split('.')[0];
-    if (VLIBRAS_DICTIONARY.has(baseToken)) {
-      return true;
-    }
-    
-    // Tenta remover tags de desambiguação (&)
-    const withoutDisambig = token.split('&')[0];
-    if (VLIBRAS_DICTIONARY.has(withoutDisambig)) {
-      return true;
-    }
-    
-    console.warn(`[VLibras] Token não encontrado: "${token}" - será descartado`);
-    return false;
-  });
-  
-  const result = validTokens.join(' ');
-  if (result.length === 0) {
-    console.warn(`[VLibras] Nenhum token válido em: "${glosa}"`);
-  }
-  return result;
+  return glosa.trim().toUpperCase().split(/\s+/).join(' ');
 }
 
 /**
@@ -263,21 +228,21 @@ export const GLOSAS_VALIDADAS = {
   
   // Setup
   CONFIGURAR_QUIZ: "AGORA CONFIGURAR JOGO",
-  ESCOLHER_TEMA: "ESTUDAR TEMA VOCE BOM",
-  ESCOLHER_DIFICULDADE: "ESTUDAR DIFICULDADE FACIL BOM DIFICIL",
+  ESCOLHER_TEMA: "ESTUDAR TEMA VOCÊ BOM",
+  ESCOLHER_DIFICULDADE: "ESTUDAR DIFICULDADE FÁCIL BOM DIFÍCIL",
   
   // Ready Check
-  PREPARAR: "PREPARAR COMECAR JOGO",
-  CONFIRMAR: "TRABALHAR COMECAR",
+  PREPARAR: "PREPARAR COMEÇAR JOGO",
+  CONFIRMAR: "TRABALHAR COMEÇAR",
   
   // Countdown
-  TRES: "TRES",
+  TRES: "TRÊS",
   DOIS: "DOIS",
   UM: "UM",
-  JA: "AGORA COMECAR",
+  JA: "AGORA COMEÇAR",
   
   // Jogo
-  PERGUNTA: "PERGUNTA NUMERO",
+  PERGUNTA: "PERGUNTA NÚMERO",
   RESPOSTA_CORRETA: "CORRETO",
   RESPOSTA_ERRADA: "ERRADO",
 };

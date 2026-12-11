@@ -81,3 +81,11 @@ gemini.md
 libras-integration-guide.md
 LOCAL_ISSUES.md
 
+# Assinatura Android (nunca versionar)
+*.jks
+*.keystore
+**/keystore.properties
+
+# Caches locais
+**/.gradle/
+**/supabase/.temp/

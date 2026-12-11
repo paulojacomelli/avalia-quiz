@@ -7,6 +7,17 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ---
 
+## [1.9.126] - 2026-12-11
+
+### Corrigido
+- Libras: expressões do avatar usam os nomes aceitos pelo VLibras
+- Libras: glosas do glossário com acento, e palavras fora dele não são mais descartadas
+- Libras: validador lê o dicionário oficial atual
+- Exclusão de quiz no Firebase falhava por falta do import `deleteDoc`
+
+### Adicionado
+- Documentação local do VLibras em `docs/vlibras/`
+
 ## [1.9.121] - 2026-12-10
 
 ### Adicionado

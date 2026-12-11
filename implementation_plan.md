@@ -37,3 +37,17 @@ Cada etapa é testada na `dev` antes da próxima. O Firebase só é desligado no
 ## Riscos
 - O plano gratuito do Supabase pausa projetos parados, o que derrubaria o app. Para produção, considerar o plano pago ou monitorar o uso.
 - Contas criadas no Firebase Auth não passam automaticamente para o Supabase.
+
+---
+
+# Plano: entrada por chave própria (1.9.84)
+
+- Modelo automático: último que funcionou, `preferred_order` do admin, padrões, lista do provedor.
+- Chave lembrada no aparelho; "Alterar Chave / Sair" apaga.
+- Código de acesso e PRO passam pela Edge Function `quiz-proxy`.
+
+## Publicação (nesta ordem)
+1. Aplicar `supabase/migrations/20261210_seguranca_acesso.sql`.
+2. `supabase secrets set ACCESS_CODE=... GOOGLE_AI_KEY=...`
+3. `supabase functions deploy quiz-proxy`
+4. Publicar os apps.

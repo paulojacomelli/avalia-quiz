@@ -5,7 +5,7 @@
  * Evita o fallback para soletração (datilologia) pelos causado por tokens 404
  * 
  * Fontes:
- * - https://dicionario2.vlibras.gov.br/api/dict
+ * - https://dicionario2.vlibras.gov.br/static/TREES/2018.3.1.json
  * - Contém ALL tokens suportados pelo banco de animações 3D
  */
 
@@ -13,6 +13,20 @@
  * Instância singleton do validador
  * Carregado uma única vez na inicialização do app
  */
+const URL_DICIONARIO = 'https://dicionario2.vlibras.gov.br/static/TREES/2018.3.1.json';
+
+interface NoDicionario {
+  children: Record<string, NoDicionario>;
+  end?: boolean;
+}
+
+/** Converte a árvore de prefixos oficial em um conjunto de sinais */
+export function lerArvore(no: NoDicionario, prefixo = '', sinais = new Set<string>()): Set<string> {
+  if (no.end) sinais.add(prefixo);
+  for (const [letra, filho] of Object.entries(no.children)) lerArvore(filho, prefixo + letra, sinais);
+  return sinais;
+}
+
 let dictionaryCache: Set<string> | null = null;
 let fetchPromise: Promise<Set<string>> | null = null;
 
@@ -38,45 +52,14 @@ export async function loadVLibrasDictionary(): Promise<Set<string>> {
     try {
       console.log('[VLibras Validator] Carregando dicionário oficial...');
       
-      // Endpoint oficial do dicionário
-      const response = await fetch('https://dicionario2.vlibras.gov.br/api/dict', {
-        method: 'GET',
-        headers: {
-          'Accept': 'application/json',
-          'User-Agent': 'Avalia-Quiz/1.4.5'
-        }
-      });
+      const response = await fetch(URL_DICIONARIO);
 
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}: ${response.statusText}`);
       }
 
-      const data = await response.json();
-      
-      // Estrutura esperada: Array de objetos com campo "glosa" ou "id"
-      // Adaptamos para diferentes formatos que possam vir da API
-      const tokens = new Set<string>();
-      
-      if (Array.isArray(data)) {
-        data.forEach((item: any) => {
-          const token = item.glosa || item.id || item.word || item.sign;
-          if (token && typeof token === 'string') {
-            tokens.add(token.toUpperCase().trim());
-          }
-        });
-      } else if (data.tokens && Array.isArray(data.tokens)) {
-        data.tokens.forEach((item: any) => {
-          const token = typeof item === 'string' ? item : (item.glosa || item.id);
-          if (token) {
-            tokens.add(token.toUpperCase().trim());
-          }
-        });
-      } else if (typeof data === 'object') {
-        // Se for um objeto mapa {token: info}, usa as chaves
-        Object.keys(data).forEach(key => {
-          tokens.add(key.toUpperCase().trim());
-        });
-      }
+      const { root } = await response.json();
+      const tokens = lerArvore(root);
 
       console.log(`[VLibras Validator] ✅ Dicionário carregado: ${tokens.size} tokens`);
       
@@ -89,10 +72,8 @@ export async function loadVLibrasDictionary(): Promise<Set<string>> {
       console.error('[VLibras Validator] ❌ Erro ao carregar dicionário:', error);
       fetchPromise = null;
       
-      // Fallback: retorna set vazio (comportamento seguro)
-      // Glosas não-validadas serão descartadas para evitar soletração
-      dictionaryCache = new Set();
-      return dictionaryCache;
+      // Sem cache: a próxima chamada tenta de novo
+      throw error;
     }
   })();
 
@@ -133,7 +114,7 @@ export function isTokenValid(token: string, dictionary: Set<string>): boolean {
   if (normalized.startsWith('[') && normalized.endsWith(']')) {
     const markerName = normalized.slice(1, -1);
     // Marcadores reconhecidos internacionalmente
-    const validMarkers = ['PONTO', 'INTERROGACAO', 'EXCLAMACAO', 'ATENCAO'];
+    const validMarkers = ['PONTO', 'INTERROGACAO', 'INTERROGAÇÃO', 'EXCLAMACAO', 'EXCLAMAÇÃO', 'ATENCAO'];
     if (validMarkers.includes(markerName)) {
       return true;
     }
@@ -192,7 +173,7 @@ export function sanitizeGlosaStrict(
     // 4. Marcadores não-manuais
     if (normalized.startsWith('[') && normalized.endsWith(']')) {
       const markerName = normalized.slice(1, -1);
-      const validMarkers = ['PONTO', 'INTERROGACAO', 'EXCLAMACAO', 'ATENCAO'];
+      const validMarkers = ['PONTO', 'INTERROGACAO', 'INTERROGAÇÃO', 'EXCLAMACAO', 'EXCLAMAÇÃO', 'ATENCAO'];
       if (validMarkers.includes(markerName)) {
         validTokens.push(normalized);
         return;

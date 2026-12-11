@@ -33,12 +33,12 @@ export function useSignLanguage({
   const SETUP_GLOSAS: Record<number, string> = {
     1: GLOSAS_VALIDADAS.CONFIGURAR_QUIZ,
     2: GLOSAS_VALIDADAS.ESCOLHER_TEMA,
-    3: "DIGITAR TEMA ESPECIFICO AQUI",
+    3: "DIGITAR TEMA ESPECÍFICO AQUI",
     4: GLOSAS_VALIDADAS.ESCOLHER_DIFICULDADE,
     5: "CRIATIVIDADE IA CONSERVADOR OU CRIATIVO",
-    6: "FORMATO PERGUNTA MULTIPLA_ESCOLHA VERDADEIRO_FALSO RESPOSTA_LIVRE",
-    7: "CONFIGURAR TIMES E QUANTIDADE PERGUNTAS",
-    8: "ATIVAR AJUDAS DICA OU CHAT IA"
+    6: "FORMATO PERGUNTA MÚLTIPLA ESCOLHA VERDADEIRO FALSO RESPOSTA LIVRE",
+    7: "CONFIGURAR TIME E QUANTIDADE PERGUNTA",
+    8: "ATIVAR AJUDA DICA OU CHAT IA"
   };
 
   const playGlosaSegura = useCallback((glosa: string, emotion?: string) => {
@@ -84,7 +84,7 @@ export function useSignLanguage({
   useEffect(() => {
     if (gameState === 'READY_CHECK' && interfaceLanguage === 'libras' && isLibrasReady && quizData) {
       const timer = setTimeout(() => {
-        playGlosaSegura(`${GLOSAS_VALIDADAS.PREPARAR} TOTAL ${quizData.questions.length} PERGUNTAS ${GLOSAS_VALIDADAS.CONFIRMAR}`, 'feliz');
+        playGlosaSegura(`${GLOSAS_VALIDADAS.PREPARAR} TOTAL ${quizData.questions.length} PERGUNTA ${GLOSAS_VALIDADAS.CONFIRMAR}`, 'feliz');
       }, 1000);
       return () => clearTimeout(timer);
     }

@@ -82,6 +82,14 @@ const desligarLegendaUnity = (player: any) => {
   player.toggleSubtitle();
 };
 
+// Nomes das ações do Unity (EmotionBridge). A pergunta em si é marcada por [INTERROGAÇÃO] na glosa.
+const EXPRESSOES = {
+  feliz: 'ApplyHappyEmotion',
+  triste: 'ApplySadEmotion',
+  pensa: 'ApplyDefaultEmotion',
+  duvida: 'ApplyDefaultEmotion',
+} as const;
+
 // Singleton: evita reinjetar o script em re-renders ou HMR
 let scriptLoaded = false;
 
@@ -311,9 +319,9 @@ const VLibras = forwardRef<VLibrasHandle, VLibrasProps>(
         desligarLegendaUnity(p);
         p.playWellcome();
       }),
-      setEmotion: (emotion: string) => {
+      setEmotion: (emotion: keyof typeof EXPRESSOES) => {
         console.log('[VLibras] setEmotion:', emotion);
-        playerRef.current?.applyEmotion?.(emotion);
+        playerRef.current?.applyEmotion?.(EXPRESSOES[emotion], 2);
       },
       setRegion: (region: string) => {
         console.log('[VLibras] setRegion:', region);

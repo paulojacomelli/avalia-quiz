@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { isTokenValid, sanitizeGlosaStrict } from './vlibras-dictionary-validator';
+import { isTokenValid, sanitizeGlosaStrict, lerArvore } from './vlibras-dictionary-validator';
+import { sanitizarGlosa } from './vlibras-glossary';
 
 describe('VLibras Dictionary Validator', () => {
   const mockDictionary = new Set(['BOM_DIA', 'COMO', 'VOCE', 'ESTA', 'NOME', 'QUAL']);
@@ -57,5 +58,18 @@ describe('VLibras Dictionary Validator', () => {
       const expected = 'BOM_DIA QUAL NOME';
       expect(sanitizeGlosaStrict(glosa, mockDictionary)).toBe(expected);
     });
+  });
+});
+
+describe('lerArvore', () => {
+  it('deve montar os sinais a partir da árvore de prefixos', () => {
+    const arvore = { children: { F: { children: { É: { children: {}, end: true } }, end: true } } };
+    expect([...lerArvore(arvore)]).toEqual(['F', 'FÉ']);
+  });
+});
+
+describe('sanitizarGlosa', () => {
+  it('deve manter palavras fora do glossário local e os acentos', () => {
+    expect(sanitizarGlosa('  bíblia   fácil [interrogação] ')).toBe('BÍBLIA FÁCIL [INTERROGAÇÃO]');
   });
 });
