@@ -1,6 +1,6 @@
 {
   "name": "@avalia/services",
-  "version": "1.9.78",
+  "version": "1.9.86",
   "license": "GPL-3.0-only",
   "private": true,
   "main": "src/index.ts",

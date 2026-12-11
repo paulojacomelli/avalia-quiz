@@ -3,7 +3,8 @@ import { QuizConfig, TopicMode, GeneratedQuiz, QuizQuestion, HintType, QuizForma
 import { getQuestionReadAloudText } from "./tts";
 import { PROMPTS } from "@avalia/core";
 import { buildQuizPrompt, parseQuizResponse } from "@avalia/ai-prompts";
-import { supabase, logTelemetryEvent, getClientId, generateQuizWithSupabase, fetchAiFallbackConfig } from "./supabase";
+import { supabase, logTelemetryEvent, getClientId, fetchAiFallbackConfig } from "./supabase";
+import { generateText, runWithModelFallback, synthesizeSpeech, toAiError } from "./aiClient";
 
 export const COMPATIBILITY_CONTRACT_VERSION = 'v1';
 
@@ -120,7 +121,7 @@ const parseApiErrorMessage = (errorText: string, status: number | string): strin
     const modelMatch = String(errorText).match(/'([^']+)'|models\/([a-zA-Z0-9.\-_]+)/);
     const modelName = modelMatch ? (modelMatch[1] || modelMatch[2]) : '';
     return modelName 
-      ? `O modelo de IA "${modelName}" não está disponível ou foi descontinuado pelo provedor. Selecione outro modelo nas configurações.`
+      ? `O modelo de IA "${modelName}" não está disponível ou foi descontinuado pelo provedor. Tente novamente.`
       : `Modelo de IA não encontrado no provedor (404): ${cleanMsg}`;
   }
 
@@ -199,7 +200,7 @@ const getFetchHeaders = (apiKey: string, provider: AiProvider, appName?: string)
 /**
  * Busca dinamicamente os modelos disponíveis na API do Claude (GET /v1/models)
  */
-export const fetchClaudeModels = async (apiKey: string): Promise<{ value: string; label: string; status?: string }[]> => {
+export const fetchClaudeModels = async (apiKey: string): Promise<{ value: string; label: string; status?: string; isBlocked?: boolean; isDefault?: boolean }[]> => {
   if (!apiKey || !apiKey.trim()) return [];
   try {
     const res = await fetch("https://api.anthropic.com/v1/models", {
@@ -263,7 +264,7 @@ export const fetchDynamicModels = async (
   provider: AiProvider, 
   apiKey: string, 
   target: 'text' | 'tts' = 'text'
-): Promise<{ value: string; label: string; status?: string }[]> => {
+): Promise<{ value: string; label: string; status?: string; isBlocked?: boolean; isDefault?: boolean }[]> => {
   if (!apiKey || !apiKey.trim()) return [];
   const key = apiKey.trim();
 
@@ -274,7 +275,7 @@ export const fetchDynamicModels = async (
     }
 
     if (provider === 'google-ai' || provider === 'vertex') {
-      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${key}`);
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000&key=${key}`);
       if (!res.ok) return [];
       const data = await res.json();
       if (data && Array.isArray(data.models)) {
@@ -318,7 +319,8 @@ export const fetchDynamicModels = async (
             if (!m.name) return false;
             const nameLower = m.name.toLowerCase();
             const isTts = TTS_PATTERNS.some(p => nameLower.includes(p));
-            if (target === 'tts') return isTts;
+            // Voz exige geração de conteúdo: modelos de conversa ao vivo não servem.
+            if (target === 'tts') return nameLower.includes('tts') && m.supportedGenerationMethods?.includes('generateContent');
             
             const isNonText = isTts || textExcludedPatterns.some(p => nameLower.includes(p));
 
@@ -492,13 +494,6 @@ export const resolveAiModelLabel = (provider: string, specificModel: string): st
   }
   
   return `${provider}/${specificModel}`;
-};
-
-const getTtsModel = (): string => {
-  if (typeof localStorage !== 'undefined') {
-    return localStorage.getItem('gemini_tts_model') || "";
-  }
-  return "";
 };
 
 const cleanJson = (text: string): string => {
@@ -718,623 +713,115 @@ export const validateApiKey = async (apiKey: string, provider: AiProvider, model
   }
 };
 
-const executeSingleQuizRequest = async (
-  apiKey: string,
-  config: QuizConfig,
-  globalExclusions: string[],
-  provider: AiProvider,
-  model: string,
-  startTime: number,
-  appName: string
-): Promise<GeneratedQuiz> => {
-  const prompt = buildQuizPrompt(config, globalExclusions);
+const QUESTION_PROPERTIES = {
+  id: { type: Type.STRING },
+  enunciado: { type: Type.STRING },
+  opcoes: { type: Type.ARRAY, items: { type: Type.STRING } },
+  indiceRespostaCorreta: { type: Type.INTEGER },
+  textoRespostaCorreta: { type: Type.STRING },
+  referencia: { type: Type.STRING },
+  justificativa: { type: Type.STRING },
+  glosa: { type: Type.STRING },
+  dica: { type: Type.STRING }
+};
 
-  if (provider === 'openai' || provider === 'deepseek' || provider === 'groq' || provider === 'openrouter') {
-    const apiUrl = provider === 'openai'
-      ? "https://api.openai.com/v1/chat/completions"
-      : provider === 'deepseek'
-        ? "https://api.deepseek.com/chat/completions"
-        : provider === 'groq'
-          ? "https://api.groq.com/openai/v1/chat/completions"
-          : "https://openrouter.ai/api/v1/chat/completions";
-    const displayName = provider === 'openai' ? "OpenAI" : provider === 'deepseek' ? "DeepSeek" : provider === 'groq' ? "Groq" : "OpenRouter";
+const QUESTION_SCHEMA = { type: Type.OBJECT, properties: QUESTION_PROPERTIES, required: Object.keys(QUESTION_PROPERTIES) };
 
-    const payload: any = {
-      model: model,
-      messages: [
-        { role: "system", content: getSystemInstruction(config.librasEnabled, config.systemPrompt) + "\nResponda APENAS em JSON." },
-        { role: "user", content: prompt }
-      ],
-      temperature: config.temperature,
-      response_format: { type: "json_object" }
-    };
+const QUIZ_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    titulo: { type: Type.STRING },
+    palavrasChave: { type: Type.ARRAY, items: { type: Type.STRING } },
+    perguntas: { type: Type.ARRAY, items: QUESTION_SCHEMA }
+  },
+  required: ["titulo", "palavrasChave", "perguntas"]
+};
 
-    let resp = await fetch(apiUrl, {
-      method: "POST",
-      headers: getFetchHeaders(apiKey, provider, appName),
-      body: JSON.stringify(payload)
-    });
+const assertRequest = (apiKey: string, provider: AiProvider) => {
+  if (!apiKey) throw new Error("Chave de API não fornecida.");
+  if (!provider) throw new Error("Provedor de IA não informado.");
+};
 
-    // Se falhar com 400 e response_format foi enviado, tenta novamente sem o response_format (muitos modelos no OpenRouter/Groq não aceitam esse parâmetro)
-    if (!resp.ok && resp.status === 400 && payload.response_format) {
-      delete payload.response_format;
-      resp = await fetch(apiUrl, {
-        method: "POST",
-        headers: getFetchHeaders(apiKey, provider, appName),
-        body: JSON.stringify(payload)
-      });
-    }
-
-    if (!resp.ok) {
-      const errorText = await resp.text();
-      const friendlyMsg = parseApiErrorMessage(errorText, resp.status);
-      throw new Error(`Erro na API do ${displayName} (${model}): ${resp.status} - ${friendlyMsg}`);
-    }
-
-    const data = await resp.json();
-
-    const choiceError = data.choices?.[0]?.error?.message || data.error?.message;
-    if (choiceError) {
-      const friendlyMsg = parseApiErrorMessage(String(choiceError), resp.status);
-      throw new Error(`Erro na API do ${displayName} (${model}): ${friendlyMsg}`);
-    }
-
-    const text = data.choices?.[0]?.message?.content;
-    if (!text || !text.trim()) {
-      throw new Error(`O modelo '${model}' do ${displayName} não retornou conteúdo. Os servidores gratuitos desse modelo podem estar temporariamente sobrecarregados no OpenRouter. Tente outro modelo.`);
-    }
-
-    const parsed: GeneratedQuiz = parseQuizResponse(text);
-
-    const promptTokens = data.usage?.prompt_tokens;
-    const completionTokens = data.usage?.completion_tokens;
-    const totalTokens = data.usage?.total_tokens;
-
-    // Para OpenRouter
-    let actualAiModelLabel = `${provider}/${model}`;
-    if (provider === 'openrouter') {
-      const returnedModel = data.model || model;
-      actualAiModelLabel = `openrouter/${returnedModel}`;
-    }
-
-    logTelemetryEvent({
-      eventType: 'quiz_generated',
-      errorCode: '200',
-      appName,
-      title: parsed.title,
-      topic: config.mode,
-      aiModel: actualAiModelLabel,
-      clientId: getClientId(),
-      promptTokens,
-      completionTokens,
-      totalTokens,
-      durationMs: Date.now() - startTime
-    });
-
-    return shuffleQuizOptions(parsed, config.quizFormat);
-  }
-
-  if (provider === 'claude') {
-    const payload: any = {
-      model: model,
-      max_tokens: 4096,
-      system: getSystemInstruction(config.librasEnabled, config.systemPrompt) + "\nResponda APENAS em JSON.",
-      messages: [
-        { role: "user", content: prompt }
-      ],
-      temperature: config.temperature
-    };
-
-    const resp = await fetch("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: getFetchHeaders(apiKey, provider, appName),
-      body: JSON.stringify(payload)
-    });
-
-    if (!resp.ok) {
-      const errorText = await resp.text();
-      const friendlyMsg = parseApiErrorMessage(errorText, resp.status);
-      throw new Error(`Erro na API do Claude (${model}): ${resp.status} - ${friendlyMsg}`);
-    }
-
-    const data = await resp.json();
-    const text = data.content?.[0]?.text;
-    if (!text) throw new Error("Falha ao obter resposta da API do Claude.");
-
-    const raw = cleanJson(text);
-    const parsedPt = JSON.parse(raw);
-
-    const parsed: GeneratedQuiz = {
-      title: parsedPt.titulo || "Quiz",
-      keywords: parsedPt.palavrasChave || [],
-      focalTheme: parsedPt.palavrasChave?.[0] || "Dinâmico",
-      questions: (parsedPt.perguntas || []).map((p: any) => ({
-        id: p.id || `q-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
-        question: p.enunciado,
-        options: p.opcoes || [],
-        correctAnswerIndex: p.indiceRespostaCorreta ?? -1,
-        correctAnswerText: p.textoRespostaCorreta,
-        reference: p.referencia || "",
-        explanation: p.justificativa || "",
-        glosa: p.glosa || "",
-        hint: p.dica || ""
-      }))
-    };
-
-    const promptTokens = data.usage?.input_tokens;
-    const completionTokens = data.usage?.output_tokens;
-    const totalTokens = (promptTokens || 0) + (completionTokens || 0);
-
-    logTelemetryEvent({
-      eventType: 'quiz_generated',
-      errorCode: '200',
-      appName,
-      title: parsed.title,
-      topic: config.mode,
-      aiModel: `claude/${model}`,
-      clientId: getClientId(),
-      promptTokens,
-      completionTokens,
-      totalTokens,
-      durationMs: Date.now() - startTime
-    });
-
-    return shuffleQuizOptions(parsed, config.quizFormat);
-  }
-
-  // Google GenAI SDK (google-ai ou vertex)
-  const genAI = getSDKInstance(apiKey);
-  const cleanModel = sanitizeGoogleModelName(model);
-  let result: any;
+/** Executa a chamada trocando de modelo sozinho e devolve um erro legível. */
+const withAutoModel = async <T>(apiKey: string, provider: AiProvider, attempt: (model: string) => Promise<T>): Promise<T> => {
+  const config = await fetchAiFallbackConfig();
   try {
-    const callConfig: any = {
-      temperature: config.temperature,
-      responseMimeType: "application/json",
-      responseSchema: {
-        type: Type.OBJECT,
-        description: "Representação de um quiz educacional",
-        properties: {
-          titulo: { type: Type.STRING, description: "O título cativante do quiz." },
-          palavrasChave: { type: Type.ARRAY, items: { type: Type.STRING }, description: "Termos principais que definem o foco temático." },
-          perguntas: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                id: { type: Type.STRING },
-                enunciado: { type: Type.STRING },
-                opcoes: { type: Type.ARRAY, items: { type: Type.STRING } },
-                indiceRespostaCorreta: { type: Type.INTEGER },
-                textoRespostaCorreta: { type: Type.STRING },
-                referencia: { type: Type.STRING },
-                justificativa: { type: Type.STRING },
-                glosa: { type: Type.STRING },
-                dica: { type: Type.STRING }
-              },
-              required: ["id", "enunciado", "opcoes", "indiceRespostaCorreta", "textoRespostaCorreta", "referencia", "justificativa", "glosa", "dica"]
-            }
-          }
-        },
-        required: ["titulo", "palavrasChave", "perguntas"]
-      }
-    };
-
-    // Modelos das linhas 2.5 e 3.7 ativam thinking por padrão.
-    // Desligar o thinkingBudget na geração de JSON estruturado evita estourar tokens/tempo e falhas 500/503 internas.
-    if (cleanModel.includes('3.7') || cleanModel.includes('2.5')) {
-      callConfig.thinkingConfig = { thinkingBudget: 0 };
-    }
-
-    result = await genAI.models.generateContent({
-      model: cleanModel,
-      contents: [
-        { role: "user", parts: [{ text: getSystemInstruction(config.librasEnabled, config.systemPrompt) + "\n\n" + prompt + "\n\nIMPORTANTE: Responda APENAS em JSON." }] }
-      ],
-      config: callConfig
+    return await runWithModelFallback(apiKey, provider, attempt, {
+      preferred: config.preferred_order?.[provider],
+      maxAttempts: Math.max(3, config.max_attempts || 0),
+      timeoutMs: Math.max(5, config.timeout_seconds || 30) * 1000
     });
-  } catch (sdkErr: any) {
-    const errMsg = String(sdkErr?.message || sdkErr || '').toLowerCase();
-    const isStructuralIncompat =
-      errMsg.includes('only supports interactions api') ||
-      errMsg.includes('responsemimetype') ||
-      errMsg.includes('responseschema') ||
-      errMsg.includes('not supported') ||
-      errMsg.includes('json_object') ||
-      (sdkErr?.status === 400) ||
-      (sdkErr?.code === 400);
-
-    if (isStructuralIncompat) {
-      recordModelCompatibilityStatus(provider, model, 'incompatible');
-      throw new Error(`O modelo '${model}' não é compatível com geração de quiz em formato estruturado. Modelo marcado como incompatível.`);
-    }
-    throw sdkErr;
+  } catch (error) {
+    const aiError = toAiError(error);
+    if (aiError.fatal && aiError.status !== 401 && aiError.status !== 403) throw aiError;
+    throw new Error(parseApiErrorMessage(aiError.message, aiError.status ?? 'ERROR'));
   }
-
-  const text = result.text;
-  if (!text) throw new Error("Resposta vazia da API do Google AI.");
-
-  const parsed: GeneratedQuiz = parseQuizResponse(text);
-
-  const promptTokens = result.usageMetadata?.promptTokenCount;
-  const completionTokens = result.usageMetadata?.candidatesTokenCount;
-  const totalTokens = result.usageMetadata?.totalTokenCount;
-
-  logTelemetryEvent({
-    eventType: 'quiz_generated',
-    errorCode: '200',
-    appName,
-    title: parsed.title,
-    topic: config.mode,
-    aiModel: `${provider}/${model}`,
-    clientId: getClientId(),
-    promptTokens,
-    completionTokens,
-    totalTokens,
-    durationMs: Date.now() - startTime
-  });
-
-  return shuffleQuizOptions(parsed, config.quizFormat);
 };
 
 export const generateQuizContent = async (apiKey: string, config: QuizConfig, globalExclusions: string[] = [], provider: AiProvider, model: string, appName: string): Promise<GeneratedQuiz> => {
-  if (!apiKey) throw new Error("Chave de API não fornecida.");
-  if (!provider) throw new Error("Provedor de IA não informado.");
-  if (!model) throw new Error("Modelo de IA não informado.");
+  assertRequest(apiKey, provider);
   if (!appName) throw new Error("Nome do aplicativo não informado.");
   const startTime = Date.now();
+  const prompt = buildQuizPrompt(config, globalExclusions);
 
-  // 'auto' não deve chegar aqui: o modo Auto tem seu próprio fluxo via resolveAutoConnection no GameEngine.
-  // Se chegar, é estado inválido — falha explícita em vez de substituir silenciosamente.
-  if (provider === 'auto') {
-    throw new Error("Provider 'auto' não é suportado em generateQuizContent. Use resolveAutoConnection antes de chamar esta função.");
-  }
-  const effectiveProvider = provider;
-
-  // Se apiKey não for um token de API direto de cliente (ex: AIza... ou sk-...), encaminha via Supabase
-  const isDirectApiKey = apiKey.startsWith("AIza") || apiKey.startsWith("sk-") || apiKey.startsWith("gsk_");
-  if (!isDirectApiKey) {
-    try {
-      const quiz = await generateQuizWithSupabase(apiKey, {
-        provider: effectiveProvider,
-        model,
-        theme: config.mode,
-        subTopic: config.subTopic || config.specificTopic,
-        count: config.count,
-        temperature: config.temperature,
-        globalExclusions,
-        usedTopics: (config.usedTopics || []).slice(0, 40)
-      });
-      return shuffleQuizOptions(quiz, config.quizFormat);
-    } catch (e: any) {
-      console.error("Erro na geração via Supabase generateQuizWithSupabase:", e);
-      throw new Error(e.message || "Falha ao gerar quiz via servidor Supabase.");
-    }
-  }
-
-  const fallbackConfig = await fetchAiFallbackConfig();
-  const timeoutMs = Math.max(5, fallbackConfig.timeout_seconds || 30) * 1000;
-  const maxAttempts = Math.max(1, fallbackConfig.max_attempts || 3);
-
-  // 1. Busca dinamicamente os modelos diretamente no endpoint oficial do provedor
-  let dynamicChain: string[] = [];
   try {
-    const endpointModels = await fetchDynamicModels(effectiveProvider, apiKey, 'text');
-    // Filtra modelos retornados pelo endpoint:
-    // Se only_validated estiver ativo, considera modelos marcados como testados/validados e não bloqueados
-    const validatedFromEndpoint = endpointModels
-      .filter((m: any) => !m.isBlocked && (m.status === 'Oficial' || m.status === 'Padrão' || m.status === '' || m.status === 'Estável'))
-      .map((m: any) => m.value);
-
-    // Prioriza ordem personalizada definida no admin para esse provedor se houver
-    const customOrder = fallbackConfig.preferred_order?.[effectiveProvider] || [];
-    const ordered = customOrder.filter((m: string) => validatedFromEndpoint.includes(m));
-    const others = validatedFromEndpoint.filter((m: string) => !ordered.includes(m));
-    dynamicChain = [...ordered, ...others];
-  } catch (err) {
-    console.warn(`[Fallback Dinâmico] Falha ao consultar endpoint de modelos de ${effectiveProvider}:`, err);
+    return await withAutoModel(apiKey, provider, async (currentModel) => {
+      const result = await generateText(apiKey, provider, currentModel, {
+        system: getSystemInstruction(config.librasEnabled, config.systemPrompt) + "\nResponda APENAS em JSON.",
+        messages: [{ role: 'user', content: prompt }],
+        temperature: config.temperature,
+        json: true,
+        schema: QUIZ_SCHEMA,
+        appName
+      });
+      const parsed: GeneratedQuiz = parseQuizResponse(result.text);
+      logTelemetryEvent({
+        eventType: 'quiz_generated',
+        errorCode: '200',
+        appName,
+        title: parsed.title,
+        topic: config.mode,
+        aiModel: `${provider}/${currentModel}`,
+        clientId: getClientId(),
+        ...result.usage,
+        durationMs: Date.now() - startTime
+      });
+      return shuffleQuizOptions(parsed, config.quizFormat);
+    });
+  } catch (error: any) {
+    logApiErrorToTelemetry(provider, extractErrorStatusCode(error), error.message, appName);
+    throw error;
   }
-
-  // 2. Lista de modelos a tentar em cascata: modelo solicitado pelo usuário seguido pelos modelos dinâmicos validados
-  const candidateModels = [model, ...dynamicChain.filter((m: string) => m !== model)].slice(0, maxAttempts);
-
-  let lastError: any = null;
-
-  for (let attempt = 0; attempt < candidateModels.length; attempt++) {
-    const currentModel = candidateModels[attempt];
-    const isFallbackAttempt = attempt > 0;
-
-    try {
-      if (isFallbackAttempt) {
-        console.warn(`[Fallback IA] Acionando modelo alternativo ${attempt + 1}/${candidateModels.length}: ${effectiveProvider}/${currentModel}`);
-      }
-
-      // Executa a requisição com proteção de timeout configurável
-      const quizResult = await Promise.race([
-        executeSingleQuizRequest(apiKey, config, globalExclusions, effectiveProvider, currentModel, startTime, appName),
-        new Promise<GeneratedQuiz>((_, reject) =>
-          setTimeout(() => reject(new Error(`Tempo limite de ${fallbackConfig.timeout_seconds || 30}s atingido no modelo ${currentModel}.`)), timeoutMs)
-        )
-      ]);
-
-      if (isFallbackAttempt) {
-        logTelemetryEvent({
-          eventType: 'ai_fallback_resolved',
-          appName,
-          aiModel: `${effectiveProvider}/${currentModel}`,
-          metadata: {
-            originalModel: model,
-            resolvedModel: currentModel,
-            attemptIndex: attempt + 1
-          }
-        }).catch(() => {});
-      }
-
-      return quizResult;
-    } catch (e: any) {
-      lastError = e;
-      const statusStr = extractErrorStatusCode(e);
-      const friendlyMsg = parseApiErrorMessage(e?.message || String(e), statusStr);
-
-      console.warn(`[Falha IA] Modelo ${effectiveProvider}/${currentModel} falhou: ${friendlyMsg}`);
-
-      if (attempt < candidateModels.length - 1) {
-        const nextModel = candidateModels[attempt + 1];
-        logTelemetryEvent({
-          eventType: 'ai_fallback_triggered',
-          appName,
-          aiModel: `${effectiveProvider}/${currentModel}`,
-          errorCode: String(statusStr),
-          errorMessage: friendlyMsg,
-          metadata: {
-            failedModel: currentModel,
-            nextModel,
-            attemptIndex: attempt + 1
-          }
-        }).catch(() => {});
-      }
-    }
-  }
-
-  // Se todos os modelos da cadeia falharem, reporta erro estruturado sem fallbacks simulados
-  const finalStatusStr = extractErrorStatusCode(lastError);
-  const finalFriendlyMsg = parseApiErrorMessage(lastError?.message || String(lastError), finalStatusStr);
-
-  logTelemetryEvent({
-    eventType: 'error',
-    errorCode: String(finalStatusStr),
-    errorMessage: finalFriendlyMsg,
-    title: `Erro no Provedor ${effectiveProvider}`,
-    solution: 'Todos os modelos da cadeia de fallback falharam. Verifique cotas, saldo ou conectividade.',
-    aiModel: `${effectiveProvider}/${model}`,
-    appName
-  });
-
-  console.error(`Todos os modelos falharam para ${effectiveProvider} (${model}):`, lastError);
-  throw new Error(finalFriendlyMsg);
 };
 
 export const generateReplacementQuestion = async (apiKey: string, config: QuizConfig, avoidQuestionText: string, provider: AiProvider, model: string, appName: string): Promise<QuizQuestion> => {
-  if (!apiKey) throw new Error("Chave de API não fornecida.");
-  if (!provider) throw new Error("Provedor de IA não informado.");
-  if (!model) throw new Error("Modelo de IA não informado.");
-  if (!appName) throw new Error("Nome do aplicativo não informado.");
+  assertRequest(apiKey, provider);
+  const prompt = `Gere uma nova pergunta para o tema: ${getTopicPrompt(config)}. Dificuldade: ${config.difficulty}. NÃO repita esta ideia: "${avoidQuestionText}". ${getFormatInstruction(config)}
+Responda com um objeto JSON com os campos: ${Object.keys(QUESTION_PROPERTIES).join(', ')}.`;
 
-  if (provider === 'auto') {
-    throw new Error("Provider 'auto' não é suportado em generateReplacementQuestion. Use resolveAutoConnection antes de chamar esta função.");
-  }
-  const effectiveProvider = provider;
-  if (effectiveProvider === 'openai' || effectiveProvider === 'deepseek' || effectiveProvider === 'groq' || effectiveProvider === 'openrouter') {
-    const topicPrompt = getTopicPrompt(config);
-    const formatInstruction = getFormatInstruction(config);
-    const prompt = `
-      Gere uma nova pergunta para o tema: ${topicPrompt}. 
-      Dificuldade: ${config.difficulty}. 
-      NÃO repita esta ideia: "${avoidQuestionText}". 
-      ${formatInstruction}
-      
-      A resposta deve ser um objeto JSON seguindo exatamente este formato:
-      {
-        "id": "Identificador único.",
-        "enunciado": "Texto da pergunta.",
-        "opcoes": ["Alternativa 1", "Alternativa 2", "Alternativa 3", "Alternativa 4"],
-        "indiceRespostaCorreta": 0,
-        "textoRespostaCorreta": "Texto da resposta correta.",
-        "referencia": "Fonte que embasa a pergunta.",
-        "justificativa": "A explicação.",
-        "glosa": "Tradução para Libras.",
-        "dica": "Dica curta."
-      }
-    `;
-
-    const apiUrl = provider === 'openai'
-      ? "https://api.openai.com/v1/chat/completions"
-      : provider === 'deepseek'
-        ? "https://api.deepseek.com/chat/completions"
-        : provider === 'groq'
-          ? "https://api.groq.com/openai/v1/chat/completions"
-          : "https://openrouter.ai/api/v1/chat/completions";
-    const displayName = provider === 'openai' ? "OpenAI" : provider === 'deepseek' ? "DeepSeek" : provider === 'groq' ? "Groq" : "OpenRouter";
-
-    const payload: any = {
-      model: model,
-      messages: [
-        { role: "system", content: getSystemInstruction(config.librasEnabled, config.systemPrompt) + "\nResponda APENAS em JSON." },
-        { role: "user", content: prompt }
-      ],
+  return withAutoModel(apiKey, provider, async (currentModel) => {
+    const { text } = await generateText(apiKey, provider, currentModel, {
+      system: getSystemInstruction(config.librasEnabled, config.systemPrompt) + "\nResponda APENAS em JSON.",
+      messages: [{ role: 'user', content: prompt }],
       temperature: config.temperature,
-      response_format: { type: "json_object" }
-    };
-
-    let response = await fetch(apiUrl, {
-      method: "POST",
-      headers: getFetchHeaders(apiKey, provider, appName),
-      body: JSON.stringify(payload)
+      json: true,
+      schema: QUESTION_SCHEMA,
+      appName
     });
-
-    if (!response.ok && response.status === 400 && payload.response_format) {
-      delete payload.response_format;
-      response = await fetch(apiUrl, {
-        method: "POST",
-        headers: getFetchHeaders(apiKey, provider, appName),
-        body: JSON.stringify(payload)
-      });
-    }
-
-    if (!response.ok) {
-      const errorText = await response.text();
-      const friendlyMsg = parseApiErrorMessage(errorText, response.status);
-      const fullErrorMsg = `Erro na API do ${displayName}: ${response.status} - ${friendlyMsg}`;
-      logApiErrorToTelemetry(displayName, response.status, fullErrorMsg, appName);
-      console.error(`${displayName} API Error:`, response.status, errorText);
-      throw new Error(fullErrorMsg);
-    }
-
-    const data = await response.json();
-    const text = data.choices?.[0]?.message?.content;
-    if (!text) throw new Error(`Falha ao gerar pergunta de substituição com ${displayName}.`);
-
-    try {
-      const p = JSON.parse(cleanJson(text));
-      const question: QuizQuestion = {
-        id: `sub-${Date.now()}`,
-        question: p.enunciado,
-        options: p.opcoes || [],
-        correctAnswerIndex: p.indiceRespostaCorreta ?? -1,
-        correctAnswerText: p.textoRespostaCorreta,
-        reference: p.referencia || "",
-        explanation: p.justificativa || "",
-        glosa: p.glosa || "",
-        hint: p.dica || ""
-      };
-      return shuffleQuestionOptions(question);
-    } catch (e) {
-      throw new Error(`Erro ao processar substituição do ${displayName}.`);
-    }
-  }
-
-  if (effectiveProvider === 'claude') {
-    const topicPrompt = getTopicPrompt(config);
-    const formatInstruction = getFormatInstruction(config);
-    const prompt = `
-      Gere uma nova pergunta para o tema: ${topicPrompt}. 
-      Dificuldade: ${config.difficulty}. 
-      NÃO repita esta ideia: "${avoidQuestionText}". 
-      ${formatInstruction}
-      
-      A resposta deve ser um objeto JSON seguindo exatamente este formato:
-      {
-        "id": "Identificador único.",
-        "enunciado": "Texto da pergunta.",
-        "opcoes": ["Alternativa 1", "Alternativa 2", "Alternativa 3", "Alternativa 4"],
-        "indiceRespostaCorreta": 0,
-        "textoRespostaCorreta": "Texto da resposta correta.",
-        "referencia": "Fonte que embasa a pergunta.",
-        "justificativa": "A explicação.",
-        "glosa": "Tradução para Libras.",
-        "dica": "Dica curta."
-      }
-    `;
-
-    const response = await fetch("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: getFetchHeaders(apiKey, effectiveProvider, appName),
-      body: JSON.stringify({
-        model: model,
-        max_tokens: 2048,
-        system: getSystemInstruction(config.librasEnabled, config.systemPrompt) + "\nResponda APENAS em JSON.",
-        messages: [{ role: "user", content: prompt }]
-      })
-    });
-
-    if (!response.ok) {
-      const errorText = await response.text();
-      const friendlyMsg = parseApiErrorMessage(errorText, response.status);
-      const fullErrorMsg = `Erro na API do Claude: ${response.status} - ${friendlyMsg}`;
-      logApiErrorToTelemetry("Claude", response.status, fullErrorMsg, appName);
-      console.error("Claude API Error:", response.status, errorText);
-      throw new Error(fullErrorMsg);
-    }
-
-    const data = await response.json();
-    const text = data.content?.[0]?.text;
-    if (!text) throw new Error("Falha ao gerar pergunta de substituição com o Claude.");
-
-    try {
-      const p = JSON.parse(cleanJson(text));
-      const question: QuizQuestion = {
-        id: `sub-${Date.now()}`,
-        question: p.enunciado,
-        options: p.opcoes || [],
-        correctAnswerIndex: p.indiceRespostaCorreta ?? -1,
-        correctAnswerText: p.textoRespostaCorreta,
-        reference: p.referencia || "",
-        explanation: p.justificativa || "",
-        glosa: p.glosa || "",
-        hint: p.dica || ""
-      };
-      return shuffleQuestionOptions(question);
-    } catch (e) {
-      throw new Error("Erro ao processar substituição do Claude.");
-    }
-  }
-
-  const genAI = getSDKInstance(apiKey);
-  const cleanModel = sanitizeGoogleModelName(model);
-
-  const topicPrompt = getTopicPrompt(config);
-  const formatInstruction = getFormatInstruction(config);
-  const prompt = `Gere uma nova pergunta para o tema: ${topicPrompt}. Dificuldade: ${config.difficulty}. NÃO repita esta ideia: "${avoidQuestionText}". ${formatInstruction}`;
-
-  const callConfig: any = {
-    temperature: config.temperature,
-    responseMimeType: "application/json",
-    responseSchema: {
-      type: Type.OBJECT,
-      description: "Representação de uma única pergunta do quiz",
-        properties: {
-          id: { type: Type.STRING, description: "Identificador único." },
-          enunciado: { type: Type.STRING, description: "Texto da pergunta." },
-          opcoes: { type: Type.ARRAY, items: { type: Type.STRING }, description: "As alternativas." },
-          indiceRespostaCorreta: { type: Type.INTEGER, description: "O índice da resposta correta." },
-          textoRespostaCorreta: { type: Type.STRING, description: "O texto da resposta correta." },
-          referencia: { type: Type.STRING, description: "Fonte que embasa a pergunta." },
-          justificativa: { type: Type.STRING, description: "A explicação." },
-          glosa: { type: Type.STRING, description: "Tradução para Libras." },
-          dica: { type: Type.STRING, description: "Dica curta." }
-        },
-        required: ["id", "enunciado", "opcoes", "indiceRespostaCorreta", "textoRespostaCorreta", "referencia", "justificativa", "glosa", "dica"]
-      }
-    };
-
-    if (cleanModel.includes('3.7') || cleanModel.includes('2.5')) {
-      callConfig.thinkingConfig = { thinkingBudget: 0 };
-    }
-
-    const result = await genAI.models.generateContent({
-      model: cleanModel,
-      contents: [
-        { role: "user", parts: [{ text: getSystemInstruction(config.librasEnabled, config.systemPrompt) + "\n\n" + prompt + "\n\nIMPORTANTE: Responda APENAS em JSON." }] }
-      ],
-      config: callConfig
-    });
-
-    const text = result.text;
-  if (!text) throw new Error("Falha ao gerar pergunta.");
-  try {
     const p = JSON.parse(cleanJson(text));
-    const question: QuizQuestion = {
+    if (!p.enunciado) throw new Error("Pergunta de substituição incompleta.");
+    return shuffleQuestionOptions({
       id: `sub-${Date.now()}`,
       question: p.enunciado,
-      options: p.opcoes,
-      correctAnswerIndex: p.indiceRespostaCorreta,
+      options: p.opcoes || [],
+      correctAnswerIndex: p.indiceRespostaCorreta ?? -1,
       correctAnswerText: p.textoRespostaCorreta,
-      reference: p.referencia,
-      explanation: p.justificativa,
-      glosa: p.glosa,
-      hint: p.dica
-    };
-    return question;
-  } catch (e) { throw new Error("Erro ao processar substituição."); }
+      reference: p.referencia || "",
+      explanation: p.justificativa || "",
+      glosa: p.glosa || "",
+      hint: p.dica || ""
+    });
+  });
 };
 
 const parseEvaluationResult = (rawText: string): EvaluationResult => {
@@ -1354,120 +841,36 @@ const parseEvaluationResult = (rawText: string): EvaluationResult => {
 };
 
 export const evaluateFreeResponse = async (apiKey: string, question: string, modelAnswer: string, userAnswer: string, provider: AiProvider, model: string): Promise<EvaluationResult> => {
-  if (!apiKey) throw new Error("Chave de API não fornecida.");
-  if (!provider) throw new Error("Provedor de IA não informado.");
-  if (!model) throw new Error("Modelo de IA não informado.");
+  assertRequest(apiKey, provider);
+  const prompt = `Avalie a resposta do jogador. Pergunta: "${question}". Gabarito esperado: "${modelAnswer}". Resposta do jogador: "${userAnswer}".
+Responda com um objeto JSON: {"score": número de 0.0 a 1.0, "feedback": "explicação didática", "isCorrect": booleano}.`;
 
-  try {
-    if (provider === 'openai' || provider === 'deepseek' || provider === 'groq' || provider === 'openrouter') {
-      const prompt = `
-        Avalie a resposta do jogador:
-        Pergunta: "${question}"
-        Gabarito esperado: "${modelAnswer}"
-        Resposta do jogador: "${userAnswer}"
-        
-        A resposta deve ser um objeto JSON seguindo exatamente este formato:
-        {
-          "score": 0.8,
-          "feedback": "Sua resposta foi boa, mas...",
-          "isCorrect": true
-        }
-      `;
-
-      const apiUrl = provider === 'openai'
-        ? "https://api.openai.com/v1/chat/completions"
-        : provider === 'deepseek'
-          ? "https://api.deepseek.com/chat/completions"
-          : provider === 'groq'
-            ? "https://api.groq.com/openai/v1/chat/completions"
-            : "https://openrouter.ai/api/v1/chat/completions";
-      const displayName = provider === 'openai' ? "OpenAI" : provider === 'deepseek' ? "DeepSeek" : provider === 'groq' ? "Groq" : "OpenRouter";
-
-      const response = await fetch(apiUrl, {
-        method: "POST",
-        headers: getFetchHeaders(apiKey, provider),
-        body: JSON.stringify({
-          model: model,
-          messages: [
-            { role: "system", content: getSystemInstruction(false) + "\nResponda APENAS em JSON." },
-            { role: "user", content: prompt }
-          ],
-          temperature: 0.3,
-          response_format: { type: "json_object" }
-        })
-      });
-
-      if (!response.ok) {
-        const errText = await response.text().catch(() => '');
-        throw new Error(`${displayName} API Error ${response.status}: ${errText.slice(0, 200)}`);
-      }
-
-      const data = await response.json();
-      const text = data.choices?.[0]?.message?.content;
-      if (!text || !text.trim()) {
-        throw new Error(`${displayName} retornou resposta de avaliação vazia.`);
-      }
-      return parseEvaluationResult(text);
-    }
-
-    const genAI = getSDKInstance(apiKey);
-    const cleanModel = sanitizeGoogleModelName(model);
-
-    const prompt = `Avalie a resposta do jogador. Pergunta: "${question}". Gabarito esperado: "${modelAnswer}". Resposta do jogador: "${userAnswer}".`;
-
-    const evalConfig: any = {
+  return withAutoModel(apiKey, provider, async (currentModel) => {
+    const { text } = await generateText(apiKey, provider, currentModel, {
+      system: getSystemInstruction(false) + "\nResponda APENAS em JSON.",
+      messages: [{ role: 'user', content: prompt }],
       temperature: 0.3,
-      responseMimeType: "application/json",
-      responseSchema: {
+      json: true,
+      schema: {
         type: Type.OBJECT,
-        description: "Resultado da avaliação de resposta livre",
-        properties: {
-          score: { type: Type.NUMBER, description: "Pontuação de 0.0 a 1.0 (float)." },
-          feedback: { type: Type.STRING, description: "Explicação didática sobre a avaliação." },
-          isCorrect: { type: Type.BOOLEAN, description: "Indica se a resposta é aceitável." }
-        },
+        properties: { score: { type: Type.NUMBER }, feedback: { type: Type.STRING }, isCorrect: { type: Type.BOOLEAN } },
         required: ["score", "feedback", "isCorrect"]
       }
-    };
-
-    if (cleanModel.includes('3.7') || cleanModel.includes('2.5')) {
-      evalConfig.thinkingConfig = { thinkingBudget: 0 };
-    }
-
-    const result = await genAI.models.generateContent({
-      model: cleanModel,
-      contents: [
-        { role: "user", parts: [{ text: getSystemInstruction(false) + "\n\n" + prompt + "\n\nIMPORTANTE: Responda APENAS em JSON." }] }
-      ],
-      config: evalConfig
     });
-
-    const text = result.text;
-    if (!text || !text.trim()) {
-      throw new Error("Google AI retornou resposta de avaliação vazia.");
-    }
     return parseEvaluationResult(text);
-  } catch (error: any) {
-    // Não aplicar avaliação textual como substituto da IA — sempr propagar o erro real.
-    // QuizCard tem tratamento explícito que exibe mensagem ao usuário.
-    const msg = error?.message || String(error);
-    console.error("evaluateFreeResponse falhou:", msg);
-    throw new Error(msg);
-  }
+  });
 };
 
 export const askAiAboutQuestion = async (
-  apiKey: string, 
-  question: QuizQuestion, 
-  userQuery: string, 
-  provider: AiProvider, 
-  model: string, 
+  apiKey: string,
+  question: QuizQuestion,
+  userQuery: string,
+  provider: AiProvider,
+  model: string,
   appName: string = 'Avalia Quiz',
   chatHistory: { role: 'user' | 'assistant' | 'model'; content: string }[] = []
 ): Promise<string> => {
-  if (!apiKey) throw new Error("Chave de API não fornecida.");
-  if (!provider) throw new Error("Provedor de IA não informado.");
-  if (!model || !model.trim()) throw new Error("Modelo de IA não informado.");
+  assertRequest(apiKey, provider);
 
   const systemInstruction = `Você é o Mestre do Quiz. O jogador está tirando dúvidas sobre a seguinte questão:
 - Pergunta: "${question.question}"
@@ -1477,172 +880,29 @@ export const askAiAboutQuestion = async (
 
 Responda às perguntas do usuário mantendo o contexto da conversa anterior, de forma rápida, carismática e instrutiva.`;
 
-  if (provider === 'openai' || provider === 'deepseek' || provider === 'groq' || provider === 'openrouter') {
-    const apiUrl = provider === 'openai'
-      ? "https://api.openai.com/v1/chat/completions"
-      : provider === 'deepseek'
-        ? "https://api.deepseek.com/chat/completions"
-        : provider === 'groq'
-          ? "https://api.groq.com/openai/v1/chat/completions"
-          : "https://openrouter.ai/api/v1/chat/completions";
-    const displayName = provider === 'openai' ? "OpenAI" : provider === 'deepseek' ? "DeepSeek" : provider === 'groq' ? "Groq" : "OpenRouter";
-
-    const formattedMessages = [
-      { role: "system", content: systemInstruction },
-      ...chatHistory.map(msg => ({
-        role: msg.role === 'model' ? 'assistant' : msg.role,
-        content: msg.content
-      })),
-      { role: "user", content: userQuery }
-    ];
-
-    const response = await fetch(apiUrl, {
-      method: "POST",
-      headers: getFetchHeaders(apiKey, provider, appName),
-      body: JSON.stringify({
-        model: model,
-        messages: formattedMessages,
-        temperature: 0.7
-      })
+  return withAutoModel(apiKey, provider, async (currentModel) => {
+    const { text } = await generateText(apiKey, provider, currentModel, {
+      system: systemInstruction,
+      messages: [
+        ...chatHistory.map(msg => ({ role: msg.role === 'user' ? 'user' as const : 'assistant' as const, content: msg.content })),
+        { role: 'user' as const, content: userQuery }
+      ],
+      temperature: 0.7,
+      appName
     });
-
-    if (!response.ok) {
-      const errorText = await response.text();
-      const friendlyMsg = parseApiErrorMessage(errorText, response.status);
-      const fullErrorMsg = `Erro na API do ${displayName}: ${friendlyMsg}`;
-      logApiErrorToTelemetry(displayName, response.status, fullErrorMsg, appName);
-      console.error(`${displayName} API Error:`, response.status, errorText);
-      throw new Error(friendlyMsg);
-    }
-
-    const data = await response.json();
-    return data.choices?.[0]?.message?.content || "Sem resposta.";
-  }
-
-  try {
-    const genAI = getSDKInstance(apiKey);
-    const formattedContents = [
-      { role: 'user', parts: [{ text: `[INSTRUÇÃO DO SISTEMA]\n${systemInstruction}` }] },
-      { role: 'model', parts: [{ text: 'Entendido! Como posso ajudar sobre esta questão?' }] },
-      ...chatHistory.map(msg => ({
-        role: msg.role === 'assistant' ? 'model' : msg.role,
-        parts: [{ text: msg.content }]
-      })),
-      { role: 'user', parts: [{ text: userQuery }] }
-    ];
-
-    const result = await genAI.models.generateContent({
-      model: sanitizeGoogleModelName(model),
-      contents: formattedContents
-    });
-    return result.text || "Sem resposta.";
-  } catch (error: any) {
-    const statusCode = extractErrorStatusCode(error);
-    const friendlyMsg = parseApiErrorMessage(error?.message || String(error), statusCode);
-    throw new Error(friendlyMsg);
-  }
+    return text;
+  });
 };
 
 export const generateSpeech = async (apiKey: string, text: string, config: TTSConfig, provider: AiProvider = 'google-ai'): Promise<string | null> => {
-  if (!apiKey) return null;
-  const ttsModel = getTtsModel();
-
-  // Suporte a OpenAI TTS
-  if (provider === 'openai') {
-    if (!ttsModel) return null;
-    const voice = config.gender === 'male' ? 'onyx' : 'coral';
-
-    try {
-      const response = await fetch('https://api.openai.com/v1/audio/speech', {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${apiKey}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          model: ttsModel,
-          input: text,
-          voice: voice
-        })
-      });
-      if (!response.ok) {
-        const errJson = await response.json().catch(() => ({}));
-        console.error(`[TTS/OpenAI] Erro no modelo ${ttsModel}:`, errJson);
-        return null;
-      }
-      const arrayBuffer = await response.arrayBuffer();
-      const bytes = new Uint8Array(arrayBuffer);
-      let binary = '';
-      for (let i = 0; i < bytes.byteLength; i++) {
-        binary += String.fromCharCode(bytes[i]);
-      }
-      const audioBase64 = btoa(binary);
-      recordModelCompatibilityStatus('openai', ttsModel);
-      return audioBase64;
-    } catch (error) {
-      console.error(`[TTS/OpenAI] Exceção no modelo ${ttsModel}:`, error);
-      return null;
-    }
-  }
-
-  if (provider === 'deepseek' || provider === 'groq' || provider === 'openrouter') {
+  // A narração por IA só existe no Google.
+  if (!apiKey || (provider !== 'google-ai' && provider !== 'vertex')) return null;
+  try {
+    return await synthesizeSpeech(apiKey, text, config.gender === 'male' ? 'Fenrir' : 'Kore');
+  } catch (error) {
+    console.warn('[TTS] Nenhum modelo de voz respondeu:', error);
     return null;
   }
-
-  if (!ttsModel) return null;
-
-  const genAI = getSDKInstance(apiKey);
-  const voiceName = config.gender === 'male' ? 'Fenrir' : 'Kore';
-
-  // No modo dinâmico do provedor, busca a lista real de modelos retornados pela API
-  let modelsToTry: string[] = ttsModel ? [ttsModel] : [];
-  try {
-    const fetchedDynamic = await fetchDynamicModels(provider, apiKey, 'tts');
-    let validDynamic: string[] = [];
-    if (fetchedDynamic && fetchedDynamic.length > 0) {
-      validDynamic = fetchedDynamic
-        .filter((m: any) => !m.isBlocked && m.value)
-        .map((m: any) => m.value);
-    }
-    
-    // Se a busca com filtro 'tts' não trouxer modelos suficientes, busca os modelos de geração de texto/multimodal oficiais da API
-    if (validDynamic.length === 0) {
-      const fetchedText = await fetchDynamicModels(provider, apiKey, 'text');
-      if (fetchedText && fetchedText.length > 0) {
-        validDynamic = fetchedText
-          .filter((m: any) => !m.isBlocked && m.value)
-          .map((m: any) => m.value);
-      }
-    }
-
-    modelsToTry = Array.from(new Set([...modelsToTry, ...validDynamic].filter(Boolean)));
-  } catch {
-    modelsToTry = ttsModel ? [ttsModel] : [];
-  }
-
-  for (const currentModel of modelsToTry) {
-    try {
-      const result = await genAI.models.generateContent({
-        model: sanitizeGoogleModelName(currentModel),
-        contents: [{ role: 'user', parts: [{ text }] }],
-        config: {
-          responseModalities: [Modality.AUDIO],
-          speechConfig: {
-            voiceConfig: { prebuiltVoiceConfig: { voiceName } }
-          }
-        }
-      });
-      const audioData = (result as any).data || null;
-      if (audioData) {
-        recordModelCompatibilityStatus('google-ai', currentModel);
-        return audioData;
-      }
-    } catch (error) {
-      console.warn(`[TTS/Gemini] Rejeição/cota no modelo ${currentModel}, buscando próximo modelo retornado pela API:`, error);
-    }
-  }
-
-  return null;
 };
 
 export const preGenerateQuizAudio = async (apiKey: string, quiz: GeneratedQuiz, ttsConfig: TTSConfig, teamNames: string[] = [], provider: AiProvider = 'google-ai'): Promise<GeneratedQuiz> => {

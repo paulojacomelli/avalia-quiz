@@ -13,7 +13,7 @@ export function PrivacyPolicyModal({ isOpen, onClose, appName, defaultTab = 'pri
     if (!isOpen) return null;
 
     return (
-        <div className="fixed inset-0 z-[300] flex items-center justify-center p-4 md:p-8 animate-fade-in">
+        <div className="fixed inset-0 z-[300] flex items-end justify-center !p-0 [&>div:last-child]:!rounded-b-none [&>div:last-child]:!rounded-t-3xl [&>div:last-child]:animate-fade-in-up [&>div:last-child]:before:content-[''] [&>div:last-child]:before:block [&>div:last-child]:before:w-10 [&>div:last-child]:before:h-1 [&>div:last-child]:before:rounded-full [&>div:last-child]:before:bg-white/25 [&>div:last-child]:before:mx-auto [&>div:last-child]:before:mb-3 [&>div:last-child]:before:shrink-0 animate-fade-in">
             <div
                 className="absolute inset-0 bg-black/80 backdrop-blur-sm"
                 onClick={onClose}

@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
+import React, { useState, useEffect, useRef } from 'react';
 import { DIFFICULTY_OPTIONS, MODE_OPTIONS, HINT_TYPE_OPTIONS, FORMAT_OPTIONS, SUB_TOPICS, TIME_OPTIONS } from '@avalia/core';
 import { Difficulty, QuizConfig, TopicMode, HintType, QuizFormat, validateUrlDomain } from '@avalia/core';
 import { playSound } from '@avalia/services';
@@ -14,9 +15,12 @@ interface SetupFormProps {
   usedTopics?: string[];
   onClearHistory?: () => void;
   isPrebuiltQuiz?: boolean;
-  onTogglePrebuilt?: (isPrebuilt: boolean) => void;
   availableThemes?: Record<string, string[]>;
   interfaceLanguage?: 'pt' | 'libras';
+  /** Modo Libras: o mínimo de texto na tela */
+  textoReduzido?: boolean;
+  /** Sinaliza e resolve quando o avatar terminar */
+  onFalar?: (glosa: string) => Promise<void> | undefined;
   highlightedValue?: string;
   onPlayGlosa?: (glosa: string, emotion?: string) => void;
 }
@@ -27,14 +31,14 @@ const OPTION_GLOSAS: Record<string, string> = {
   'ACADEMIC': 'ESTUDAR',
   'ENTERTAINMENT': 'JOGAR',
   'ARTS_CULTURE': 'ARTE',
-  'GEOPOLITICS': 'GEOPOLITICA',
+  'GEOPOLITICS': 'GEOPOLÍTICA',
   'ANIMALS': 'ANIMAL',
   'OTHER': 'OUTRO',
 
   // Dificuldades
-  'easy': 'FACIL',
+  'easy': 'FÁCIL',
   'medium': 'BOM',
-  'hard': 'DIFICIL',
+  'hard': 'DIFÍCIL',
 
   // Formatos
   'multiple_choice': 'PERGUNTA',
@@ -46,6 +50,41 @@ const OPTION_GLOSAS: Record<string, string> = {
   'ask_ai': 'CONVERSAR',
 };
 
+/** Lista de opções em folha inferior, no lugar do <select> nativo */
+const SheetSelect = ({ value, options, onChange }: { value: string; options: string[]; onChange: (v: string) => void }) => {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)} className="w-full p-3 pr-10 text-left rounded-lg bg-brand-hover border border-gray-600 text-brand-text cursor-pointer">
+        {value || <span className="text-gray-400">Escolher</span>}
+      </button>
+      {open && createPortal(
+        <div className="fixed inset-0 z-[100] flex items-end justify-center bg-black/70 animate-fade-in font-sans" onClick={() => setOpen(false)} onKeyDown={(e) => { if (e.key === 'Escape') setOpen(false); }}>
+          <div role="dialog" aria-modal="true" aria-label="Opções" onClick={(e) => e.stopPropagation()} className="w-full max-w-md max-h-[75vh] flex flex-col bg-[#222] border-t border-white/10 rounded-t-3xl shadow-[0_-10px_40px_rgba(0,0,0,0.5)] animate-fade-in-up">
+            <div className="w-10 h-1 rounded-full bg-white/25 mx-auto mt-2.5 shrink-0" />
+            <div className="flex justify-end px-4 py-2 border-b border-white/10 shrink-0">
+              <button type="button" aria-label="Fechar" onClick={() => setOpen(false)} className="w-8 h-8 rounded-full text-gray-400 hover:text-white hover:bg-white/10 cursor-pointer">✕</button>
+            </div>
+            <ul className="overflow-y-auto p-3 pb-6">
+              {options.map(opcao => (
+                <li key={opcao}>
+                  <button type="button" autoFocus={opcao === value} aria-current={opcao === value} onClick={() => { onChange(opcao); setOpen(false); }} className={`w-full text-left px-4 py-3 rounded-xl text-sm font-bold cursor-pointer transition-colors ${opcao === value ? 'bg-brand-blue text-white' : 'text-gray-300 hover:bg-white/5'}`}>
+                    {opcao}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>,
+        document.body
+      )}
+    </>
+  );
+};
+
+// Modo Libras: cards baixos, com ícone e nome na mesma linha
+const CARDS_EM_LINHA = 'gap-3 [&>button]:!flex-row [&>button]:!justify-start [&>button]:!p-3 [&>button]:gap-2.5 [&>button]:min-h-14 [&>button>div]:!mb-0 [&>button>div]:!w-7 [&>button>div]:!h-7 [&>button>svg]:!mb-0 [&>button>svg]:shrink-0 [&_svg]:!w-7 [&_svg]:!h-7 [&>button>span]:text-left [&>button>span]:leading-tight';
+
 export const SetupForm: React.FC<SetupFormProps> = ({
   appConfig,
   onGenerate,
@@ -56,15 +95,31 @@ export const SetupForm: React.FC<SetupFormProps> = ({
   usedTopics = [],
   onClearHistory,
   isPrebuiltQuiz = false,
-  onTogglePrebuilt,
   availableThemes = {},
   interfaceLanguage = 'pt',
+  textoReduzido = false,
+  onFalar,
   highlightedValue,
   onPlayGlosa
 }) => {
   // --- Wizard State ---
   const [internalStep, setInternalStep] = useState(1);
   const [librasStep, setLibrasStep] = useState(1); 
+  // Libras: destaca cada tipo de fonte enquanto o avatar fala dele
+  const [fonteLida, setFonteLida] = useState<'tema' | 'pagina'>();
+  const leituraFonteRef = useRef(0);
+  const pararLeituraFonte = () => { leituraFonteRef.current++; setFonteLida(undefined); };
+  const lerFontes = async () => {
+    const leitura = ++leituraFonteRef.current;
+    for (const [fonte, glosa] of [['tema', 'TEMA DIGITAR'], ['pagina', 'WWW LINK']] as const) {
+      if (leitura !== leituraFonteRef.current) return;
+      setFonteLida(fonte);
+      await onFalar?.(glosa);
+    }
+    if (leitura === leituraFonteRef.current) setFonteLida(undefined);
+  };
+  const destaqueFonte = (fonte: string) => fonteLida === fonte ? ' ring-4 ring-brand-blue animate-pulse' : '';
+  const sinalizar = textoReduzido || interfaceLanguage === 'libras';
   const TOTAL_STEPS = interfaceLanguage === 'libras' ? 8 : 4;
 
   useEffect(() => {
@@ -146,6 +201,11 @@ export const SetupForm: React.FC<SetupFormProps> = ({
           }
         }
       }
+    }
+    const temSubtemas = (appConfig?.topicModes || MODE_OPTIONS).find((m: any) => m.value === mode)?.subtopics?.length > 0;
+    if (!isPrebuiltQuiz && mode !== TopicMode.OTHER && temSubtemas && !subTopic) {
+      setFormError("Escolha uma opção da lista para continuar.");
+      return false;
     }
     setFormError(null);
     return true;
@@ -241,13 +301,25 @@ export const SetupForm: React.FC<SetupFormProps> = ({
 
   return (
     <div id="setup-form-container" className="w-full max-w-2xl mx-auto bg-brand-card p-4 md:p-8 rounded-xl shadow-2xl border border-gray-700/30 transition-colors duration-300">
+      {textoReduzido ? (
+        // Libras: o número fica dentro da própria barra
+        <ol className="grid grid-cols-4 mb-4 rounded-full overflow-hidden bg-gray-700/40 text-center text-[11px] font-bold leading-5">
+          {Array.from({ length: 4 }, (_, i) => (
+            <li key={i} aria-current={currentStep === i + 1 ? 'step' : undefined} className={`transition-colors duration-300 ${currentStep >= i + 1 ? 'bg-brand-blue text-white' : 'text-gray-400'}`}>
+              {i + 1}
+            </li>
+          ))}
+        </ol>
+      ) : (
       <div className="mb-8">
-        <div className="flex justify-between text-xs font-bold uppercase tracking-widest mb-2 text-gray-500">
-          <span className={currentStep >= 1 ? 'text-brand-blue' : ''}>1. Conteúdo</span>
-          <span className={currentStep >= 2 ? 'text-brand-blue' : ''}>2. IA & Formato</span>
-          <span className={currentStep >= 3 ? 'text-brand-blue' : ''}>3. Dinâmica</span>
-          <span className={currentStep >= 4 ? 'text-brand-blue' : ''}>4. Ajudas</span>
-        </div>
+        <ol className="grid grid-cols-4 text-center text-[10px] sm:text-xs font-bold uppercase sm:tracking-widest mb-2 text-gray-500">
+          {['Conteúdo', 'Formato', 'Dinâmica', 'Ajudas'].map((label, i) => (
+            <li key={label} aria-current={currentStep === i + 1 ? 'step' : undefined} className={`flex flex-col sm:flex-row sm:justify-center sm:gap-1 whitespace-nowrap ${currentStep >= i + 1 ? 'text-brand-blue' : ''}`}>
+              <span>{i + 1}.</span>
+              <span>{label}</span>
+            </li>
+          ))}
+        </ol>
         <div className="w-full bg-gray-700/40 h-2 rounded-full overflow-hidden">
           <div
             className="bg-brand-blue h-full transition-all duration-300"
@@ -255,58 +327,17 @@ export const SetupForm: React.FC<SetupFormProps> = ({
           />
         </div>
       </div>
+      )}
 
       <form onSubmit={onFormSubmit} className="space-y-6">
         {/* STEP 1: CONTEÚDO */}
         {((interfaceLanguage === 'pt' && currentStep === 1) || (interfaceLanguage === 'libras' && (currentStep === 1 || currentStep === 3))) && (
           <div className="space-y-6 animate-fade-in">
-            {onTogglePrebuilt && (
-              <div className="flex bg-[#161618] p-1.5 rounded-2xl border border-white/10 gap-2 mb-6">
-                <button
-                  type="button"
-                  onClick={() => {
-                    playSound('click');
-                    onTogglePrebuilt(false);
-                  }}
-                  className={`flex-1 py-3 px-4 rounded-xl text-xs md:text-sm font-bold flex items-center justify-center gap-2.5 transition-all duration-200 ${
-                    !isPrebuiltQuiz
-                      ? 'bg-brand-blue text-white shadow-lg shadow-brand-blue/20'
-                      : 'text-gray-400 hover:text-gray-200 hover:bg-white/5'
-                  }`}
-                >
-                  <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5">
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 00-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 003.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 003.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 00-3.09 3.09zM18.259 8.715L18 9.75l-.259-1.035a3.375 3.375 0 00-2.455-2.456L14.25 6l1.036-.259a3.375 3.375 0 00-2.455-2.456L18 2.25l.259 1.035a3.375 3.375 0 002.456 2.456L21.75 6l-1.035.259a3.375 3.375 0 00-2.456 2.456zM16.894 20.567L16.5 21.75l-.394-1.183a2.25 2.25 0 00-1.423-1.423L13.5 18.75l1.183-.394a2.25 2.25 0 001.423-1.423l.394-1.183.394 1.183a2.25 2.25 0 001.423 1.423l1.183.394-1.183.394a2.25 2.25 0 00-1.423 1.423z" />
-                  </svg>
-                  <span>Criar com IA</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    playSound('click');
-                    onTogglePrebuilt(true);
-                  }}
-                  className={`flex-1 py-3 px-4 rounded-xl text-xs md:text-sm font-bold flex items-center justify-center gap-2.5 transition-all duration-200 ${
-                    isPrebuiltQuiz
-                      ? 'bg-brand-blue text-white shadow-lg shadow-brand-blue/20'
-                      : 'text-gray-400 hover:text-gray-200 hover:bg-white/5'
-                  }`}
-                >
-                  <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5">
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 6.042A8.967 8.967 0 006 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 016 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 016-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0018 18a8.967 8.967 0 00-6 2.292m0-14.25v14.25" />
-                  </svg>
-                  <span>Biblioteca Comunitária</span>
-                </button>
-              </div>
-            )}
-
             {isPrebuiltQuiz ? (
               <>
                 <div id="field-mode">
-                  <label className="block text-sm font-bold text-gray-700 dark:text-gray-200 mb-4">
-                    Escolha um Tema Principal
-                  </label>
-                  <div className="grid grid-cols-2 gap-4">
+                  <label className="block text-sm font-bold text-gray-700 dark:text-gray-200 mb-4">Escolha um Tema{!textoReduzido && ' Principal'}</label>
+                  <div className={`grid grid-cols-2 ${textoReduzido ? CARDS_EM_LINHA : 'gap-4'}`}>
                     {(appConfig?.topicModes || MODE_OPTIONS).filter((opt: any) => {
                       if (opt.value === TopicMode.OTHER) return false;
                       if (!availableThemes || Object.keys(availableThemes).length === 0) return true;
@@ -335,19 +366,19 @@ export const SetupForm: React.FC<SetupFormProps> = ({
                             } else {
                               setSubTopic('Geral');
                             }
-                            if (interfaceLanguage === 'libras') {
+                            if (sinalizar) {
                               if (onPlayGlosa) {
                                 const glosa = opt.glosa || OPTION_GLOSAS[opt.value] || opt.label.toUpperCase();
                                 onPlayGlosa(glosa, 'feliz');
                               }
-                              handleNextStep();
+                              if (interfaceLanguage === 'libras') handleNextStep();
                             }
                           }}
                           className={`flex flex-col items-center justify-center p-6 rounded-2xl border-2 transition-all duration-300 ${
                             mode === opt.value
                               ? 'bg-brand-blue border-brand-blue text-white shadow-lg shadow-brand-blue/30 transform scale-[1.02]'
                               : 'border-gray-700/20 bg-brand-hover/50 text-gray-400'
-                          } ${highlightedValue === opt.value ? 'ring-4 ring-yellow-400 animate-pulse' : ''}`}
+                          } ${highlightedValue === opt.value ? 'destaque-leitura ring-4 ring-brand-blue animate-pulse' : ''}`}
                         >
                           {React.isValidElement(opt.icon) ? (
                             <div className={`w-9 h-9 mb-3 flex items-center justify-center text-2xl shrink-0 ${mode === opt.value ? 'text-white [&_svg_g]:!fill-white [&_svg_path]:!stroke-white' : ''}`}>
@@ -362,7 +393,7 @@ export const SetupForm: React.FC<SetupFormProps> = ({
                               <path strokeLinecap="round" strokeLinejoin="round" d={opt.icon} />
                             </svg>
                           )}
-                          <span className="text-sm font-bold">{opt.label}</span>
+                          <span className="text-sm font-bold">{(textoReduzido && opt.labelLibras) || opt.label}</span>
                         </button>
                       );
                     })}
@@ -374,18 +405,18 @@ export const SetupForm: React.FC<SetupFormProps> = ({
                       onClick={() => {
                         setMode(TopicMode.OTHER);
                         setSubTopic('Aleatório');
-                        if (interfaceLanguage === 'libras') {
+                        if (sinalizar) {
                           if (onPlayGlosa) {
                             onPlayGlosa('ALEATÓRIO', 'feliz');
                           }
-                          handleNextStep();
+                          if (interfaceLanguage === 'libras') handleNextStep();
                         }
                       }}
                       className={`flex flex-col items-center justify-center p-6 rounded-2xl border-2 transition-all duration-300 ${
                         mode === TopicMode.OTHER
                           ? 'bg-brand-blue border-brand-blue text-white shadow-lg shadow-brand-blue/30 transform scale-[1.02]'
                           : 'border-gray-700/20 bg-brand-hover/50 text-gray-400'
-                      } ${highlightedValue === TopicMode.OTHER ? 'ring-4 ring-yellow-400 animate-pulse' : ''}`}
+                      } ${highlightedValue === TopicMode.OTHER ? 'destaque-leitura ring-4 ring-brand-blue animate-pulse' : ''}`}
                     >
                       <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className={`w-9 h-9 mb-3 ${mode === TopicMode.OTHER ? 'text-white' : 'opacity-60'}`}>
                         <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 12c0-1.232-.046-2.453-.138-3.662a4.006 4.006 0 00-3.7-3.7 48.678 48.678 0 00-7.324 0 4.006 4.006 0 00-3.7 3.7c-.017.22-.032.441-.046.662M19.5 12l3-3m-3 3l-3-3m-12 3c0 1.232.046 2.453.138 3.662a4.006 4.006 0 003.7 3.7 48.656 48.656 0 007.324 0 4.006 4.006 0 003.7-3.7c.017-.22.032-.441.046-.662M4.5 12l3 3m-3-3l-3 3" />
@@ -410,15 +441,9 @@ export const SetupForm: React.FC<SetupFormProps> = ({
                   if (!isCustomInput && themes && themes.length > 0) {
                     return (
                       <div className="animate-fade-in">
-                        <label className="block text-sm font-bold text-gray-700 dark:text-gray-200 mb-2">Escolha um Subtema</label>
+                        {!textoReduzido && <label className="block text-sm font-bold text-gray-700 dark:text-gray-200 mb-2">Escolha um Subtema</label>}
                         <div className="relative">
-                          <select
-                            value={subTopic}
-                            onChange={(e) => setSubTopic(e.target.value)}
-                            className="w-full p-3 pr-10 rounded-lg bg-brand-hover border border-gray-400 dark:border-gray-600 text-brand-text focus:ring-2 focus:ring-brand-blue outline-none appearance-none"
-                          >
-                            {themes.map((st: string) => (<option key={st} value={st}>{st}</option>))}
-                          </select>
+                          <SheetSelect value={subTopic} options={themes} onChange={setSubTopic} />
                           <div className="absolute inset-y-0 right-3 flex items-center pointer-events-none opacity-50">
                             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 9l-7 7-7-7" /></svg>
                           </div>
@@ -429,15 +454,15 @@ export const SetupForm: React.FC<SetupFormProps> = ({
                   return null;
                 })()}
                 
-                <p className="text-center text-xs opacity-50 mt-4">
+                {!textoReduzido && <p className="text-center text-xs opacity-50 mt-4">
                   Clique em "Próximo" para jogar um quiz já gerado por outro usuário!
-                </p>
+                </p>}
               </>
             ) : (
               <>
                 <div id="field-mode">
-                  <label className="block text-sm font-bold text-gray-700 dark:text-gray-200 mb-4">Escolha um Tema Principal</label>
-                  <div className="grid grid-cols-2 gap-4">
+                  <label className="block text-sm font-bold text-gray-700 dark:text-gray-200 mb-4">Escolha um Tema{!textoReduzido && ' Principal'}</label>
+                  <div className={`grid grid-cols-2 ${textoReduzido ? CARDS_EM_LINHA : 'gap-4'}`}>
                     {(appConfig?.topicModes || MODE_OPTIONS).map((opt: any) => (
                       <button
                         key={opt.value} type="button" onMouseEnter={() => playSound('hover')}
@@ -446,22 +471,29 @@ export const SetupForm: React.FC<SetupFormProps> = ({
                           if (opt.hasCustomInput || opt.value === TopicMode.OTHER) {
                             // custom input mode, don't set subtopic
                           } else if (opt.subtopics && opt.subtopics.length > 0) {
-                            setSubTopic(opt.subtopics[0]);
+                            setSubTopic(''); // a pessoa escolhe
+                            setFormError(null);
                           } else {
                             setSubTopic('Geral');
                           }
-                          if (interfaceLanguage === 'libras') {
+                          if (sinalizar) {
                             if (onPlayGlosa) {
-                              const glosa = opt.glosa || OPTION_GLOSAS[opt.value] || opt.label.toUpperCase();
-                              onPlayGlosa(glosa, 'feliz');
+                              const nome = opt.glosa || OPTION_GLOSAS[opt.value] || opt.label.toUpperCase();
+                              // diz o que fazer em seguida quando o tema abre outra escolha
+                              const glosa = opt.hasCustomInput || opt.value === TopicMode.OTHER
+                                ? 'TEMA DIGITAR WWW LINK'
+                                : opt.subtopics?.length > 0 ? `${nome} ESCOLHER` : nome;
+                              pararLeituraFonte();
+                              if (onFalar && (opt.hasCustomInput || opt.value === TopicMode.OTHER)) lerFontes();
+                              else onPlayGlosa(glosa, 'feliz');
                             }
-                            handleNextStep();
+                            if (interfaceLanguage === 'libras') handleNextStep();
                           }
                         }}
                         className={`flex flex-col items-center justify-center p-6 rounded-2xl border-2 transition-all duration-300 ${mode === opt.value
                           ? 'bg-brand-blue border-brand-blue text-white shadow-lg shadow-brand-blue/30 transform scale-[1.02]'
                           : 'border-gray-700/20 bg-brand-hover/50 text-gray-400'
-                          } ${highlightedValue === opt.value ? 'ring-4 ring-yellow-400 animate-pulse' : ''}`}
+                          } ${highlightedValue === opt.value ? 'destaque-leitura ring-4 ring-brand-blue animate-pulse' : ''}`}
                       >
                         {React.isValidElement(opt.icon) ? (
                           <div className={`w-9 h-9 mb-3 flex items-center justify-center text-2xl shrink-0 ${mode === opt.value ? 'text-white [&_svg_g]:!fill-white [&_svg_path]:!stroke-white' : ''}`}>
@@ -476,7 +508,7 @@ export const SetupForm: React.FC<SetupFormProps> = ({
                             <path strokeLinecap="round" strokeLinejoin="round" d={opt.icon} />
                           </svg>
                         )}
-                        <span className="text-sm font-bold">{opt.label}</span>
+                        <span className="text-sm font-bold">{(textoReduzido && opt.labelLibras) || opt.label}</span>
                       </button>
                     ))}
                   </div>
@@ -492,11 +524,11 @@ export const SetupForm: React.FC<SetupFormProps> = ({
                       <div className="animate-fade-in space-y-3 mt-4">
                         <label className="block text-sm font-bold text-gray-700 dark:text-gray-200">Tipo de Fonte</label>
                         <div className="flex gap-2 mb-2">
-                          <button type="button" onClick={() => { setSpecificTopicType('tema'); setSpecificTopic(''); setFormError(null); }} className={`flex-1 py-2 text-xs md:text-sm font-bold rounded-lg border transition-colors ${specificTopicType === 'tema' ? 'bg-brand-blue text-white border-transparent' : 'bg-brand-hover text-gray-400 border-gray-600'}`}>Tema</button>
+                          <button type="button" onClick={() => { pararLeituraFonte(); setSpecificTopicType('tema'); setSpecificTopic(''); setFormError(null); if (sinalizar) onPlayGlosa?.('TEMA DIGITAR'); }} className={`flex-1 py-2 text-xs md:text-sm font-bold rounded-lg border transition-colors ${specificTopicType === 'tema' ? 'bg-brand-blue text-white border-transparent' : 'bg-brand-hover text-gray-400 border-gray-600'}${destaqueFonte('tema')}`}>Tema</button>
                           {!hideDomainSource && (
-                            <button type="button" onClick={() => { setSpecificTopicType('dominio'); setSpecificTopic(''); setFormError(null); }} className={`flex-1 py-2 text-xs md:text-sm font-bold rounded-lg border transition-colors ${specificTopicType === 'dominio' ? 'bg-brand-blue text-white border-transparent' : 'bg-brand-hover text-gray-400 border-gray-600'}`}>Domínio</button>
+                            <button type="button" onClick={() => { pararLeituraFonte(); setSpecificTopicType('dominio'); setSpecificTopic(''); setFormError(null); if (sinalizar) onPlayGlosa?.('WWW LINK'); }} className={`flex-1 py-2 text-xs md:text-sm font-bold rounded-lg border transition-colors ${specificTopicType === 'dominio' ? 'bg-brand-blue text-white border-transparent' : 'bg-brand-hover text-gray-400 border-gray-600'}`}>Domínio</button>
                           )}
-                          <button type="button" onClick={() => { setSpecificTopicType('pagina'); setSpecificTopic(''); setFormError(null); }} className={`flex-1 py-2 text-xs md:text-sm font-bold rounded-lg border transition-colors ${specificTopicType === 'pagina' ? 'bg-brand-blue text-white border-transparent' : 'bg-brand-hover text-gray-400 border-gray-600'}`}>Página Específica</button>
+                          <button type="button" onClick={() => { pararLeituraFonte(); setSpecificTopicType('pagina'); setSpecificTopic(''); setFormError(null); if (sinalizar) onPlayGlosa?.('WWW LINK'); }} className={`flex-1 py-2 text-xs md:text-sm font-bold rounded-lg border transition-colors ${specificTopicType === 'pagina' ? 'bg-brand-blue text-white border-transparent' : 'bg-brand-hover text-gray-400 border-gray-600'}${destaqueFonte('pagina')}`}>Página Específica</button>
                         </div>
                         <label className="block text-sm font-bold text-gray-700 dark:text-gray-200">
                           {specificTopicType === 'tema' ? (selectedModeConfig?.customInputLabel || 'Qual o assunto?') : 
@@ -529,17 +561,10 @@ export const SetupForm: React.FC<SetupFormProps> = ({
                   if (!isCustomInput && topics && topics.length > 0 && (interfaceLanguage === 'pt' || currentStep === 3)) {
                     return (
                       <div className="animate-fade-in mt-4">
-                    <label className="block text-sm font-bold text-gray-700 dark:text-gray-200 mb-2">{selectedModeConfig?.subtopicsLabel || "Escolha um Subtema"}</label>
+                    {!textoReduzido && <label className="block text-sm font-bold text-gray-700 dark:text-gray-200 mb-2">{selectedModeConfig?.subtopicsLabel || "Escolha um Subtema"}</label>}
                     <div className="relative">
-                      <select
-                        value={subTopic}
-                        onChange={(e) => setSubTopic(e.target.value)}
-                        className="w-full p-3 pr-10 rounded-lg bg-brand-hover border border-gray-400 dark:border-gray-600 text-brand-text focus:ring-2 focus:ring-brand-blue outline-none appearance-none"
-                      >
-                        {topics.map((st: string) => (
-                          <option key={st} value={st} className="bg-brand-card">{st}</option>
-                        ))}
-                      </select>
+                      <SheetSelect value={subTopic} options={topics} onChange={(v) => { setSubTopic(v); setFormError(null); }} />
+                      {formError && <p className="text-red-500 text-xs mt-2 font-bold">{formError}</p>}
                       <div className="absolute inset-y-0 right-3 flex items-center pointer-events-none opacity-50">
                         <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 9l-7 7-7-7" /></svg>
                       </div>
@@ -565,12 +590,12 @@ export const SetupForm: React.FC<SetupFormProps> = ({
                     <label key={opt.value} className="flex-1 cursor-pointer group" onMouseEnter={() => playSound('hover')}>
                       <input type="radio" name="difficulty" value={opt.value} checked={difficulty === opt.value} onChange={() => {
                         setDifficulty(opt.value);
-                        if (interfaceLanguage === 'libras') {
+                        if (sinalizar) {
                           if (onPlayGlosa) {
                             const glosa = OPTION_GLOSAS[opt.value] || opt.label.toUpperCase();
                             onPlayGlosa(glosa);
                           }
-                          handleNextStep();
+                          if (interfaceLanguage === 'libras') handleNextStep();
                         }
                       }} className="sr-only" />
                       <div className={`text-center py-2 rounded-lg text-sm border transition-all ${difficulty === opt.value ? 'bg-brand-blue text-white font-bold border-transparent shadow-md' : 'border-gray-400 dark:border-gray-600 bg-brand-hover text-gray-600 dark:text-gray-300 hover:border-brand-blue/50'} ${highlightedValue === 'difficulty' && difficulty === opt.value ? 'ring-4 ring-yellow-400' : ''}`}>
@@ -610,7 +635,7 @@ export const SetupForm: React.FC<SetupFormProps> = ({
                       <label key={opt.value} className="flex-1 cursor-pointer group">
                         <input type="radio" name="format" value={opt.value} checked={quizFormat === opt.value} onChange={() => {
                           setQuizFormat(opt.value as QuizFormat);
-                          if (interfaceLanguage === 'libras' && onPlayGlosa) {
+                          if (sinalizar && onPlayGlosa) {
                             const glosa = OPTION_GLOSAS[opt.value] || opt.label.toUpperCase();
                             onPlayGlosa(glosa);
                           }
@@ -630,7 +655,7 @@ export const SetupForm: React.FC<SetupFormProps> = ({
                       <label className="flex-1 cursor-pointer group">
                         <input type="radio" name="openEndedMode" value="normal" checked={openEndedMode === 'normal'} onChange={() => {
                           setOpenEndedMode('normal');
-                          if (interfaceLanguage === 'libras' && onPlayGlosa) {
+                          if (sinalizar && onPlayGlosa) {
                             onPlayGlosa('RESPOSTA');
                           }
                         }} className="sr-only" />
@@ -641,7 +666,7 @@ export const SetupForm: React.FC<SetupFormProps> = ({
                       <label className="flex-1 cursor-pointer group">
                         <input type="radio" name="openEndedMode" value="live" checked={openEndedMode === 'live'} onChange={() => {
                           setOpenEndedMode('live');
-                          if (interfaceLanguage === 'libras' && onPlayGlosa) {
+                          if (sinalizar && onPlayGlosa) {
                             onPlayGlosa('RESPOSTA');
                           }
                         }} className="sr-only" />
@@ -650,11 +675,11 @@ export const SetupForm: React.FC<SetupFormProps> = ({
                         </div>
                       </label>
                     </div>
-                    <p className="mt-3 text-xs opacity-70 text-center">
+                    {!textoReduzido && <p className="mt-3 text-xs opacity-70 text-center">
                       {openEndedMode === 'live' 
                         ? 'A IA lerá a pergunta e aguardará sua resposta em voz alta. Você pode até pedir uma dica falando!' 
                         : 'A pergunta será exibida na tela e você avaliará sua própria resposta de texto com ajuda da IA.'}
-                    </p>
+                    </p>}
                   </div>
                 )}
               </div>
@@ -757,7 +782,7 @@ export const SetupForm: React.FC<SetupFormProps> = ({
               <div id="field-count">
                 <label className="block text-sm font-bold mb-2">Total de Perguntas: {count}</label>
                 <input type="range" min="5" max="50" value={count} onChange={(e) => setCount(parseInt(e.target.value))} className="w-full h-2 rounded-lg appearance-none bg-gray-300 dark:bg-gray-700 accent-brand-blue" />
-                {isPrebuiltQuiz && <span className="text-[10px] text-brand-blue block mt-1 font-medium">Na biblioteca, você pode reduzir o total de perguntas, mas não exceder o limite do arquivo original.</span>}
+                {isPrebuiltQuiz && !textoReduzido && <span className="text-[10px] text-brand-blue block mt-1 font-medium">Na biblioteca, você pode reduzir o total de perguntas, mas não exceder o limite do arquivo original.</span>}
               </div>
             </div>
           </div>
@@ -790,7 +815,7 @@ export const SetupForm: React.FC<SetupFormProps> = ({
                       type="button"
                       onClick={() => {
                         toggleHintType(opt.value);
-                        if (interfaceLanguage === 'libras' && onPlayGlosa) {
+                        if (sinalizar && onPlayGlosa) {
                           const glosa = OPTION_GLOSAS[opt.value] || opt.label.toUpperCase();
                           onPlayGlosa(glosa);
                         }
@@ -798,13 +823,13 @@ export const SetupForm: React.FC<SetupFormProps> = ({
                       className={`flex flex-col items-center justify-center p-3 rounded-lg border transition-all duration-200 ${isSelected
                         ? 'bg-brand-blue text-white border-transparent shadow-md'
                         : 'bg-brand-hover border-transparent text-gray-500 dark:text-gray-400 hover:text-brand-text hover:border-gray-500'
-                        } ${highlightedValue === opt.value ? 'ring-4 ring-yellow-400 animate-pulse' : ''}`}
+                        } ${highlightedValue === opt.value ? 'destaque-leitura ring-4 ring-brand-blue animate-pulse' : ''}`}
                       title={opt.label}
                     >
                       <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className={`w-8 h-8 mb-2 ${isSelected ? 'text-white' : 'opacity-70'}`}>
                         <path strokeLinecap="round" strokeLinejoin="round" d={opt.icon} />
                       </svg>
-                      <span className="text-sm font-bold">{opt.label}</span>
+                      <span className="text-sm font-bold">{(textoReduzido && opt.labelLibras) || opt.label}</span>
                       <span className="text-xs opacity-70 mt-1">
                         {opt.value === HintType.STANDARD ? "Dica direta gerada automaticamente" : "Chat interativo para tirar dúvidas"}
                       </span>

@@ -95,3 +95,32 @@ Para validar o funcionamento correto da integração do VLibras:
 4. Abra o DevTools (Console) e verifique os logs do validador:
    - Status do cache: `[VLibras Validator] Dicionário oficial carregado com sucesso.`
    - Confirmar ausência de chamadas 404 e ausência de soletração letra-por-letra.
+
+---
+
+## 🧩 6. Ajustes para o VLibras 7 (12/2026, versões 1.9.99 a 1.9.104)
+
+Onde houver divergência com as seções anteriores, vale esta. Os ajustes de código ficam em `packages/design-system/src/components/VLibras.tsx`.
+
+| Sintoma | Causa | Solução |
+| --- | --- | --- |
+| Preso em "Carregando avatar..." | Os arquivos do Unity saíram de `/app/target/` (404) | Usar `/app/unity/unity-loader.js` e `/app/unity/playerweb.json` |
+| Sinais não baixam (erro de CORS), avatar só soletra | O host `dicionario2-dth` redireciona para um endereço sem CORS | Em `apps/*/public/js/vlibras-player.js`, usar `https://dicionario2.vlibras.gov.br/static/BUNDLES/2018.3.1/WEBGL/` |
+| Fundo branco | `playerweb.json` define `#FFFFFF` e o Unity limpa a tela em branco; em alguns navegadores a transparência não resolve | Interceptar `clearColor` do WebGL e trocar o branco por `#2b2b30` (`pintarFundoDoAvatar`) |
+| Abertura branca e faixa embaixo ao carregar | O canvas nasce menor que o painel e desenha a abertura em branco | Canvas em 100% e invisível até o evento `load` |
+| Legenda preta, ilegível no fundo escuro | A legenda é desenhada dentro do Unity, sem opção de cor | Desligar com `toggleSubtitle()` e desenhar em HTML a partir do evento `response:glosa` |
+
+### Cuidados
+- A documentação oficial não oferece opção para mudar o fundo; a personalização do avatar é restrita a instituições parceiras.
+- Os três apps têm cópias iguais do `vlibras-player.js`: alterar sempre as três.
+- Depois de mexer no fundo, recarregar a página (Ctrl+Shift+R): a interceptação só vale para um avatar criado depois dela.
+- O navegador sem janela (headless) não reproduziu o fundo branco visto no Chrome do usuário. Validar visualmente em um navegador real.
+- O sinal `AVALIA` falha ao baixar ("Failed to decompress"); a causa não foi investigada.
+- Cor e brilho do avatar: filtro CSS em `.vlibras-stage canvas` (`brightness`, `contrast`, `saturate`).
+- Troca de personagem: `nextAvatar()` alterna entre `icaro`, `hosana` e `guga` e salva a escolha em `localStorage`.
+- Modo Libras usa o mínimo de texto: ao criar telas, condicionar explicações a `!textoReduzido` (o `SetupForm` não recebe `interfaceLanguage` do app, então o fluxo de 8 etapas em Libras dele está inativo).
+- Glosas precisam de acento (`BÍBLIA`, `FÁCIL`): sem ele o dicionário responde 404.
+- As opções do formulário tocam a glosa direto no player; `playGlosaSegura` descarta palavras fora do glossário local.
+- Rótulo curto para Libras: `labelLibras` na opção do `quizConfig`.
+- Zoom: propriedade `zoom` do `VLibras` (0,6 a 2), salva em `localStorage`.
+- Leitura automática da etapa 1: roteiro no `GameEngine` (`falar()` espera o fim de cada sinal). As boas-vindas não tocam mais.

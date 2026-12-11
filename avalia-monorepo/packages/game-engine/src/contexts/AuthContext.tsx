@@ -7,8 +7,12 @@ import {
   signUpWithEmail as supabaseSignUpWithEmail,
   logoutGoogle as supabaseLogoutGoogle,
   loginAnonymously as supabaseLoginAnonymously,
-  getUserProfile
+  getUserProfile,
+  isManagedCredential
 } from '@avalia/services';
+
+/** O modelo é escolhido automaticamente a cada chamada. */
+const AUTO_MODEL = 'auto';
 
 interface AuthContextType {
   apiKey: string | null;
@@ -19,12 +23,14 @@ interface AuthContextType {
   userProfile: UserProfile | null;
   isPro: boolean;
   isAuthenticated: boolean;
-  login: (key: string, provider?: AiProvider, model?: string) => void;
+  login: (key: string, provider?: AiProvider) => void;
   loginWithGoogle: () => Promise<void>;
   loginWithEmail: (email: string, pass: string) => Promise<any>;
   signUpWithEmail: (email: string, pass: string) => Promise<any>;
   loginAsGuest: () => Promise<void>;
   logout: () => Promise<void>;
+  /** Apaga só a chave; a conta continua conectada. */
+  forgetKey: () => void;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -45,7 +51,6 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children, storageKey
 
   const keyName = `${storageKeyPrefix}_api_key`;
   const providerName = `${storageKeyPrefix}_ai_provider`;
-  const modelNameKey = `${storageKeyPrefix}_ai_model`;
   const clientKeyName = `${storageKeyPrefix}_client_id`;
 
   // 1. Inicializa Client ID e restaura credenciais salvas no localStorage
@@ -59,15 +64,13 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children, storageKey
 
     const storedKey = localStorage.getItem(keyName);
     const storedProvider = localStorage.getItem(providerName) as AiProvider;
-    const storedModel = localStorage.getItem(modelNameKey);
 
-    const isModelValid = storedModel && storedModel.trim() && storedModel !== 'default';
-    if (storedKey && storedProvider && isModelValid) {
+    if (storedKey && storedProvider) {
       setApiKey(storedKey);
       setProvider(storedProvider);
-      setModel(storedModel.trim());
+      setModel(AUTO_MODEL);
     }
-  }, [keyName, providerName, modelNameKey, clientKeyName]);
+  }, [keyName, providerName, clientKeyName]);
 
   // 2. Escuta mudanças na autenticação do Supabase
   useEffect(() => {
@@ -84,18 +87,16 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children, storageKey
             // Se for usuário PRO, habilita a sessão gerenciada pelo sistema se ele não tiver chave própria configurada
             if (proActive) {
               const currentKey = localStorage.getItem(keyName);
-              if (!currentKey || !currentKey.startsWith('AIza') && !currentKey.startsWith('sk-') && !currentKey.startsWith('gsk_')) {
+              if (!currentKey || isManagedCredential(currentKey)) {
                 const proSessionKey = `pro_session_${currentUser.id}`;
                 const preferredProvider: AiProvider = 'google-ai';
-                const preferredModel = 'gemini-2.5-flash';
 
                 setApiKey(proSessionKey);
                 setProvider(preferredProvider);
-                setModel(preferredModel);
+                setModel(AUTO_MODEL);
 
                 localStorage.setItem(keyName, proSessionKey);
                 localStorage.setItem(providerName, preferredProvider);
-                localStorage.setItem(modelNameKey, preferredModel);
               }
             }
           }
@@ -111,11 +112,10 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children, storageKey
     return () => {
       unsubscribe();
     };
-  }, [keyName, providerName, modelNameKey]);
+  }, [keyName, providerName]);
 
-  const login = (key: string, newProvider?: AiProvider, newModel?: string) => {
+  const login = (key: string, newProvider?: AiProvider) => {
     const prov = newProvider || 'google-ai';
-    const mod = newModel && newModel.trim() && newModel !== 'default' ? newModel.trim() : 'gemini-2.5-flash';
 
     if (typeof sessionStorage !== 'undefined') {
       sessionStorage.removeItem(`${storageKeyPrefix}-session-v1`);
@@ -123,11 +123,15 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children, storageKey
 
     localStorage.setItem(keyName, key);
     localStorage.setItem(providerName, prov);
-    localStorage.setItem(modelNameKey, mod);
 
-    setModel(mod);
+    setModel(AUTO_MODEL);
     setApiKey(key);
     setProvider(prov);
+
+    // Sessão anônima em segundo plano: não bloqueia a entrada se falhar.
+    if (!user) {
+      supabaseLoginAnonymously().catch(e => console.warn('[AuthContext] Sessão anônima indisponível:', e));
+    }
   };
 
   const loginWithGoogle = async () => {
@@ -146,13 +150,23 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children, storageKey
     await supabaseLoginAnonymously();
   };
 
+  const forgetKey = () => {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem(`${storageKeyPrefix}-session-v1`);
+    }
+    localStorage.removeItem(keyName);
+    localStorage.removeItem(providerName);
+    setApiKey(null);
+    setProvider('' as AiProvider);
+    setModel('');
+  };
+
   const logout = async () => {
     if (typeof sessionStorage !== 'undefined') {
       sessionStorage.removeItem(`${storageKeyPrefix}-session-v1`);
     }
     localStorage.removeItem(keyName);
     localStorage.removeItem(providerName);
-    localStorage.removeItem(modelNameKey);
 
     setApiKey(null);
     setProvider('' as AiProvider);
@@ -184,7 +198,8 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children, storageKey
         loginWithEmail,
         signUpWithEmail,
         loginAsGuest,
-        logout
+        logout,
+        forgetKey
       }}
     >
       {children}

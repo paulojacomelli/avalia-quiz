@@ -61,21 +61,9 @@ export function useSignLanguage({
 
   // --- Automated Glosas ---
   useEffect(() => {
-    if (interfaceLanguage === 'libras' && isLibrasReady && gameState === 'SETUP') {
-      const timer = setTimeout(() => {
-        playGlosaSegura(`${GLOSAS_VALIDADAS.BOAS_VINDAS} ${GLOSAS_VALIDADAS.MODO_LIBRAS} ${GLOSAS_VALIDADAS.CONFIGURAR_QUIZ}`, 'feliz');
-        setTimeout(() => {
-          const stepGlosa = SETUP_GLOSAS[setupStep];
-          if (stepGlosa) playGlosaSegura(stepGlosa, 'pensa');
-        }, 5000);
-      }, 1500);
-      return () => clearTimeout(timer);
-    }
-  }, [isLibrasReady, interfaceLanguage, gameState, setupStep, playGlosaSegura]);
-
-  useEffect(() => {
     if (interfaceLanguage === 'libras' && gameState === 'SETUP' && isLibrasReady) {
-      const glosa = SETUP_GLOSAS[setupStep];
+      // a etapa 1 é lida por inteiro (título e opções) pelo GameEngine
+      const glosa = setupStep > 1 ? SETUP_GLOSAS[setupStep] : '';
       if (glosa) {
         const timer = setTimeout(() => playGlosaSegura(glosa), 800);
         return () => clearTimeout(timer);

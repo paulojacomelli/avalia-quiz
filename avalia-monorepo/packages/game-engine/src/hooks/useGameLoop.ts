@@ -101,7 +101,7 @@ export function useGameLoop({
     (_session?.interfaceLanguage as 'pt' | 'libras') || 'pt'
   );
   
-  const [pendingAction, setPendingAction] = useState<'RESET' | 'LOGOUT' | 'CLEAR_HISTORY' | null>(null);
+  const [pendingAction, setPendingAction] = useState<'RESET' | 'LOGOUT' | 'CLEAR_HISTORY' | 'CHANGE_KEY' | null>(null);
   const [globalExclusions, setGlobalExclusions] = useState<string[]>([]);
 
   // --- Session Persistence ---
@@ -347,7 +347,7 @@ export function useGameLoop({
         if (!data) throw new Error("Nenhum quiz disponível na biblioteca para este tema.");
         data.questions = data.questions.slice(0, finalConfig.count);
         
-        if (ttsEnabled && finalConfig.tts.engine === 'gemini' && apiKey) {
+        if (ttsEnabled && finalConfig.tts.engine === 'gemini' && apiKey && provider === 'google-ai') {
           const needed = data.questions.filter((q: QuizQuestion) => !q.audioUrl);
           if (needed.length > 0) {
             setLoadingMessage("Gerando narrações de IA...");
@@ -367,7 +367,7 @@ export function useGameLoop({
         }).catch(e => console.warn("Falha ao registrar evento de quiz pré-construído:", e));
       } else {
         data = await generateQuizContent(apiKey!, finalConfig, globalExclusions, provider as AiProvider, model, appName);
-        if (ttsEnabled && finalConfig.tts.engine === 'gemini' && apiKey) {
+        if (ttsEnabled && finalConfig.tts.engine === 'gemini' && apiKey && provider === 'google-ai') {
           setLoadingMessage("Gerando narrações de IA...");
           data = await preGenerateQuizAudio(apiKey, data, finalConfig.tts, tempTeams.map(t => t.name), provider as AiProvider);
         }
@@ -501,7 +501,7 @@ export function useGameLoop({
       const oldQ = quizData.questions[index];
       const newQ = await generateReplacementQuestion(apiKey, quizConfig, oldQ.question, provider as AiProvider, model, appName);
 
-      if (ttsEnabled && ttsConfig.engine === 'gemini') {
+      if (ttsEnabled && ttsConfig.engine === 'gemini' && provider === 'google-ai') {
         const teamName = quizConfig.isTeamMode ? teams[index % teams.length].name : undefined;
         const mini: GeneratedQuiz = { title: "", questions: [newQ], keywords: [] };
         const processed = await preGenerateQuizAudio(apiKey, mini, ttsConfig, teamName ? [teamName] : []);
@@ -536,7 +536,7 @@ export function useGameLoop({
       const tempConfig = { ...quizConfig, difficulty: nextDiff };
       const newQ = await generateReplacementQuestion(apiKey, tempConfig, currentQ.question, provider as AiProvider, model, appName);
 
-      if (ttsEnabled && ttsConfig.engine === 'gemini') {
+      if (ttsEnabled && ttsConfig.engine === 'gemini' && provider === 'google-ai') {
         const teamName = quizConfig.isTeamMode ? teams[currentTeamIndex % teams.length].name : undefined;
         const mini: GeneratedQuiz = { title: "", questions: [newQ], keywords: [] };
         const processed = await preGenerateQuizAudio(apiKey, mini, ttsConfig, teamName ? [teamName] : []);

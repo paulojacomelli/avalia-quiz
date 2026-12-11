@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef } from "react";
+import { createPortal } from 'react-dom';
+import React, { useEffect, useMemo } from "react";
 import { playSound } from "@avalia/services";
 
 export type ThemeMode = "system" | "light" | "dark";
@@ -35,6 +36,23 @@ type SettingsMenuProps = {
     onLanguageChange: (lang: 'pt' | 'libras') => void;
 };
 
+const speakerIcon = (path: string) => (
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-4 h-4 shrink-0"><path strokeLinecap="round" strokeLinejoin="round" d={path} /></svg>
+);
+
+const OPTION_ICONS: Record<string, React.ReactNode> = {
+    pt: (
+        <svg viewBox="0 0 720 504" className="w-5 h-3.5 shrink-0 rounded-[2px]" aria-hidden="true">
+            <rect width="720" height="504" fill="#009933" />
+            <polygon points="360,54 666,252 360,450 54,252" fill="#ffcc00" />
+            <circle cx="360" cy="252" r="126" fill="#002776" />
+        </svg>
+    ),
+    libras: <img src="/libras.svg" alt="" className="w-5 h-5 shrink-0 object-contain" />,
+    gemini: speakerIcon('M19.114 5.636a9 9 0 010 12.728M16.463 8.288a5.25 5.25 0 010 7.424M6.75 8.25l4.72-4.72a.75.75 0 011.28.53v15.88a.75.75 0 01-1.28.53l-4.72-4.72H4.51c-.88 0-1.704-.507-1.938-1.354A9.01 9.01 0 012.25 12c0-.83.112-1.633.322-2.396C2.806 8.756 3.63 8.25 4.51 8.25H6.75z'),
+    off: speakerIcon('M17.25 9.75L19.5 12m0 0l2.25 2.25M19.5 12l2.25-2.25M19.5 12l-2.25 2.25m-10.5-6l4.72-4.72a.75.75 0 011.28.53v15.88a.75.75 0 01-1.28.53l-4.72-4.72H4.51c-.88 0-1.704-.507-1.938-1.354A9.01 9.01 0 012.25 12c0-.83.112-1.633.322-2.396C2.806 8.756 3.63 8.25 4.51 8.25H6.75z')
+};
+
 export function SettingsMenu(props: SettingsMenuProps) {
     const {
         open, onToggle, onClose,
@@ -49,33 +67,17 @@ export function SettingsMenu(props: SettingsMenuProps) {
         zoomLabel = "Zoom",
     } = props;
 
-    const rootRef = useRef<HTMLDivElement | null>(null);
     const buttonId = useMemo(() => `settings-button-${Math.random().toString(36).slice(2)}`, []);
     const menuId = useMemo(() => `settings-menu-${Math.random().toString(36).slice(2)}`, []);
 
-    // Fecha ao clicar fora
+    // Fecha com Esc (o clique fora é tratado pelo fundo da folha)
     useEffect(() => {
         if (!open) return;
-
-        const onDown = (e: MouseEvent | TouchEvent) => {
-            const el = rootRef.current;
-            if (!el) return;
-            if (!el.contains(e.target as Node)) onClose();
-        };
-
         const onKey = (e: KeyboardEvent) => {
             if (e.key === "Escape") onClose();
         };
-
-        document.addEventListener("mousedown", onDown);
-        document.addEventListener("touchstart", onDown);
         document.addEventListener("keydown", onKey);
-
-        return () => {
-            document.removeEventListener("mousedown", onDown);
-            document.removeEventListener("touchstart", onDown);
-            document.removeEventListener("keydown", onKey);
-        };
+        return () => document.removeEventListener("keydown", onKey);
     }, [open, onClose]);
 
     const handleAction = (fn: () => void) => {
@@ -84,11 +86,11 @@ export function SettingsMenu(props: SettingsMenuProps) {
     };
 
     return (
-        <div ref={rootRef} className="relative">
+        <div className="relative">
             <button
                 id={buttonId}
                 className="p-2 rounded-full hover:bg-black/10 transition-colors opacity-90 hover:opacity-100 text-white"
-                aria-haspopup="menu"
+                aria-haspopup="dialog"
                 aria-controls={menuId}
                 aria-expanded={open}
                 onClick={() => handleAction(onToggle)}
@@ -100,21 +102,64 @@ export function SettingsMenu(props: SettingsMenuProps) {
                 </svg>
             </button>
 
-            {open && (
-                <div
-                    id={menuId}
-                    role="menu"
-                    aria-labelledby={buttonId}
-                    className="absolute top-full right-0 mt-2 min-w-[280px] bg-brand-card border border-gray-700/50 rounded-2xl shadow-[0_10px_40px_rgba(0,0,0,0.5)] p-2 z-[100] animate-fade-in origin-top-right backdrop-blur-md"
-                >
-                    <div className="flex flex-col gap-1">
-                        <div className="px-4 py-2 text-xs font-bold text-gray-400 uppercase tracking-widest border-b border-gray-700/30 mb-1">
-                            Configurações
+            {open && createPortal(
+                <div className="fixed inset-0 z-[100] flex items-end justify-center bg-black/70 animate-fade-in font-sans text-brand-text" onClick={onClose}>
+                    <div
+                        id={menuId}
+                        role="dialog"
+                        aria-modal="true"
+                        aria-labelledby={`${menuId}-title`}
+                        onClick={(e) => e.stopPropagation()}
+                        className="w-full max-w-md max-h-[85vh] flex flex-col bg-[#222] border-t border-white/10 rounded-t-3xl shadow-[0_-10px_40px_rgba(0,0,0,0.5)] animate-fade-in-up"
+                    >
+                        <div className="w-10 h-1 rounded-full bg-white/25 mx-auto mt-2.5 shrink-0"></div>
+                        <div className="flex items-center justify-between px-5 py-3 border-b border-white/10 shrink-0">
+                            <h2 id={`${menuId}-title`} className="text-base font-bold text-white">Configurações</h2>
+                            <button type="button" autoFocus aria-label="Fechar" onClick={onClose} className="w-8 h-8 rounded-full text-gray-400 hover:text-white hover:bg-white/10 transition-all cursor-pointer">✕</button>
                         </div>
+                        <div className="overflow-y-auto p-3 pb-6">
+                    <div className="flex flex-col gap-1">
+
+                        {/* Idioma e Narração */}
+                        {[
+                            {
+                                title: 'Idioma',
+                                value: interfaceLanguage,
+                                options: [{ value: 'pt', label: 'Português' }, { value: 'libras', label: 'Libras' }],
+                                onSelect: (v: string) => onLanguageChange(v as 'pt' | 'libras'),
+                                disabled: false
+                            },
+                            {
+                                title: ttsDisabled ? 'Narração (só com Google)' : 'Narração',
+                                value: ttsDisabled ? 'off' : ttsMode,
+                                options: [{ value: 'gemini', label: 'Com voz' }, { value: 'off', label: 'Desligada' }],
+                                onSelect: (v: string) => onTtsChange(v as 'gemini' | 'off'),
+                                disabled: ttsDisabled
+                            }
+                        ].map(group => (
+                            <div key={group.title} role="group" aria-label={group.title} className="flex flex-col gap-2 p-3 bg-black/20 rounded-xl mt-1">
+                                <span className="px-1 text-[10px] font-bold text-gray-500 uppercase tracking-wider">{group.title}</span>
+                                <div className="grid grid-cols-2 gap-1">
+                                    {group.options.map(option => (
+                                        <button
+                                            key={option.value}
+                                            type="button"
+                                            role="radio"
+                                            aria-checked={group.value === option.value}
+                                            disabled={group.disabled}
+                                            onClick={() => handleAction(() => group.onSelect(option.value))}
+                                            className={`flex items-center justify-center gap-2 text-xs py-2 rounded-lg font-bold border transition-all disabled:opacity-40 disabled:cursor-not-allowed ${group.value === option.value ? 'bg-brand-blue border-brand-blue text-white shadow-lg' : 'bg-white/5 border-transparent text-gray-400 hover:text-white'}`}
+                                        >
+                                            {OPTION_ICONS[option.value]}
+                                            {option.label}
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+                        ))}
 
                         {/* Som */}
                         <button
-                            role="menuitem"
                             className="flex items-center justify-between px-4 py-3 rounded-xl hover:bg-brand-hover transition-colors group"
                             onClick={() => handleAction(onToggleSound)}
                         >
@@ -186,9 +231,8 @@ export function SettingsMenu(props: SettingsMenuProps) {
 
                         {/* Guia */}
                         <button
-                            role="menuitem"
                             className="flex items-center gap-3 px-4 py-3 rounded-xl hover:bg-brand-hover transition-colors group"
-                            onClick={() => handleAction(onOpenGuide)}
+                            onClick={() => handleAction(() => { onClose(); onOpenGuide?.(); })}
                         >
                             <div className="w-5 h-5 rounded-full border border-gray-500 group-hover:border-brand-blue flex items-center justify-center text-[10px] font-bold text-gray-500 group-hover:text-brand-blue transition-colors">?</div>
                             <span className="text-sm font-medium">Ajuda e Tutorial</span>
@@ -197,9 +241,8 @@ export function SettingsMenu(props: SettingsMenuProps) {
                         {/* Políticas do App */}
                         {onOpenPolicies && (
                             <button
-                                role="menuitem"
                                 className="flex items-center gap-3 px-4 py-3 rounded-xl hover:bg-brand-hover transition-colors group"
-                                onClick={() => handleAction(onOpenPolicies)}
+                                onClick={() => handleAction(() => { onClose(); onOpenPolicies?.(); })}
                             >
                                 <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-5 h-5 text-gray-400 opacity-60 group-hover:opacity-100 group-hover:text-brand-blue transition-colors">
                                     <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75m-3-7.036A11.959 11.959 0 013.598 6 11.99 11.99 0 003 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285z" />
@@ -210,9 +253,8 @@ export function SettingsMenu(props: SettingsMenuProps) {
 
                         {/* Início */}
                         <button
-                            role="menuitem"
                             className="flex items-center gap-3 px-4 py-3 rounded-xl hover:bg-red-500/10 transition-colors group"
-                            onClick={() => handleAction(onGoHome)}
+                            onClick={() => handleAction(() => { onClose(); onGoHome?.(); })}
                         >
                             <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-5 h-5 text-red-500 opacity-60 group-hover:opacity-100">
                                 <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 12l8.954-8.955c.44-.439 1.152-.439 1.591 0L21.75 12M4.5 9.75v10.125c0 .621.504 1.125 1.125 1.125H9.75v-4.875c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125V21h4.125c.621 0 1.125-.504 1.125-1.125V9.75M8.25 21h8.25" />
@@ -221,9 +263,8 @@ export function SettingsMenu(props: SettingsMenuProps) {
                         </button>
 
                         <button
-                            role="menuitem"
                             className="flex items-center gap-3 px-4 py-3 rounded-xl hover:bg-white/5 transition-colors group"
-                            onClick={() => handleAction(onLogout)}
+                            onClick={() => handleAction(() => { onClose(); onLogout?.(); })}
                         >
                             <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-5 h-5 text-gray-500 opacity-60 group-hover:opacity-100">
                                 <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 9V5.25A2.25 2.25 0 0013.5 3h-6a2.25 2.25 0 00-2.25 2.25v13.5A2.25 2.25 0 007.5 21h6a2.25 2.25 0 002.25-2.25V15m3 0l3-3m0 0l-3-3m3 3H9" />
@@ -231,7 +272,10 @@ export function SettingsMenu(props: SettingsMenuProps) {
                             <span className="text-sm font-medium text-gray-400 group-hover:text-white transition-colors">Alterar Chave / Sair</span>
                         </button>
                     </div>
-                </div>
+                        </div>
+                    </div>
+                </div>,
+                document.body
             )}
         </div>
     );
